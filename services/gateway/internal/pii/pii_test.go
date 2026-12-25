@@ -27,6 +27,9 @@ func TestFinds(t *testing.T) {
 		"id 234567890123 ok":                          "id [AADHAAR_1] ok",
 		"PAN ABCDE1234F":                              "PAN [PAN_1]",
 		"pan: abcde1234f.":                            "pan: [PAN_1].",
+		"my otp is 482913, thanks":                    "my otp is [SECRET_1], thanks",
+		"OTP:4821 cvv 123":                            "OTP:[SECRET_1] cvv [SECRET_2]",
+		"मेरा ओटीपी ४८२९१३ है":                        "मेरा ओटीपी [SECRET_1] है",
 		"GST 22ABCDE1234F1Z5":                         "GST [GSTIN_1]",
 		"card 4111 1111 1111 1111":                    "card [CARD_1]",
 		"मेरा नंबर ९८७६५४३२१० है":  "मेरा नंबर [PHONE_1] है",
@@ -48,7 +51,7 @@ func TestLeavesOrdinaryTextAlone(t *testing.T) {
 	for _, s := range []string{
 		"Order OD-77341 for ₹1,249.50 on 12/03/2025 at 18:45", "OD9876543210", "order id 9876543210", "Order #234567890123",
 		"tracking no: 987654321098", "total ₹9876543210", "3.9876543210", "9876543210.55", "timestamp 1766300000",
-		"550e8400-e29b-41d4-a716-446655440000", "version 10.15.7", "pincode 560001", "follow @tomato_app", "me@home",
+		"550e8400-e29b-41d4-a716-446655440000", "version 10.15.7", "pincode 560001", "the OTP never came for order OD-77341", "otp expired after 10 minutes", "follow @tomato_app", "me@home",
 		"2025-12-25T10:15:30Z", "HELLO12345", "9876543210123456789", "I ate 2 pizzas and 12 wings", "192.168.100.200",
 	} {
 		if got := NewVault().Redact(s); got != s {

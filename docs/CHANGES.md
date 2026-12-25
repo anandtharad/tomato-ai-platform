@@ -19,3 +19,4 @@
 | Traces in ClickHouse | Postgres | ClickHouse alone wants more memory than the whole free deployment has; 14 days of traces fit Postgres |
 | Trace queue of 1,000,000 entries | 20,000, and stored entries are deleted | the queue shares Redis with budgets, and entries hold prompts, so a million could exhaust its memory |
 | Next.js dashboard | one static page served by the console | no build step and no extra service |
+| Kavach int8 model used as published | weights rescaled to 7 bits when the image is built | on CPUs without VNNI the published file overflows: 11 of 26 test sentences came out wrong, against none after the change |

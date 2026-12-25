@@ -58,6 +58,7 @@ type rule struct {
 	kind string
 	re   *regexp.Regexp
 	ok   func(text []byte, start, end int) bool
+	part bool // hide only the first group; the rest is context
 }
 
 var (
@@ -123,24 +124,27 @@ func bareNumber(t []byte, s, e int) bool {
 // PAN deliberately have no checksum test: a mistyped number is still private,
 // and a false alarm costs less than a leak.
 var rules = []rule{
-	{"EMAIL", regexp.MustCompile(`[A-Za-z0-9._%+\-]+@(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}`), func([]byte, int, int) bool { return true }},
-	{"UPI", regexp.MustCompile(`(?i)[a-z0-9._\-]{2,}@(?:ok(?:axis|sbi|hdfcbank|icici)|ybl|ibl|axl|paytm|pt(?:yes|axis|hdfc|sbi)|upi|apl|yapl|fbl|sbi|hdfcbank|icici|axisbank|kotak|barodampay|jupiteraxis|freecharge|airtel|postbank)\b`), func([]byte, int, int) bool { return true }},
-	{"GSTIN", regexp.MustCompile(`(?i)\d{2}[a-z]{5}\d{4}[a-z][a-z\d]z[a-z\d]`), word},
-	{"PAN", regexp.MustCompile(`(?i)[a-z]{5}[ \-]?\d{4}[ \-]?[a-z]`), word},
-	{"CARD", regexp.MustCompile(`\d{4}[ \-]?\d{4}[ \-]?\d{4}[ \-]?\d{4}|3[47]\d{2}[ \-]?\d{6}[ \-]?\d{5}|[3-6]\d{12,18}`), func(t []byte, s, e int) bool {
+	{kind: "SECRET", re: regexp.MustCompile(`(?i)(?:otp|cvv2?|mpin|one[ \-]?time (?:password|code)|(?:upi|atm|card) pin|ओटीपी)(?:[^\d\n]{0,20}\D)?(\d{3,8})`), part: true, ok: func(t []byte, s, e int) bool {
+		return !digit(t, s-1) && !digit(t, e) && !letter(t, e)
+	}},
+	{kind: "EMAIL", re: regexp.MustCompile(`[A-Za-z0-9._%+\-]+@(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}`), ok: func([]byte, int, int) bool { return true }},
+	{kind: "UPI", re: regexp.MustCompile(`(?i)[a-z0-9._\-]{2,}@(?:ok(?:axis|sbi|hdfcbank|icici)|ybl|ibl|axl|paytm|pt(?:yes|axis|hdfc|sbi)|upi|apl|yapl|fbl|sbi|hdfcbank|icici|axisbank|kotak|barodampay|jupiteraxis|freecharge|airtel|postbank)\b`), ok: func([]byte, int, int) bool { return true }},
+	{kind: "GSTIN", re: regexp.MustCompile(`(?i)\d{2}[a-z]{5}\d{4}[a-z][a-z\d]z[a-z\d]`), ok: word},
+	{kind: "PAN", re: regexp.MustCompile(`(?i)[a-z]{5}[ \-]?\d{4}[ \-]?[a-z]`), ok: word},
+	{kind: "CARD", re: regexp.MustCompile(`\d{4}[ \-]?\d{4}[ \-]?\d{4}[ \-]?\d{4}|3[47]\d{2}[ \-]?\d{6}[ \-]?\d{5}|[3-6]\d{12,18}`), ok: func(t []byte, s, e int) bool {
 		return alone(t, s, e) && luhn(onlyDigits(t[s:e]))
 	}},
-	{"PHONE", regexp.MustCompile(`\+\d{1,3}(?:[ .\-]?\(?\d{2,5}\)?){2,5}`), func(t []byte, s, e int) bool {
+	{kind: "PHONE", re: regexp.MustCompile(`\+\d{1,3}(?:[ .\-]?\(?\d{2,5}\)?){2,5}`), ok: func(t []byte, s, e int) bool {
 		n := len(onlyDigits(t[s:e]))
 		return n >= 8 && n <= 15 && !digit(t, e)
 	}},
-	{"AADHAAR", regexp.MustCompile(`\d{4}([ \-.])\d{4}[ \-.]\d{4}`), func(t []byte, s, e int) bool {
+	{kind: "AADHAAR", re: regexp.MustCompile(`\d{4}([ \-.])\d{4}[ \-.]\d{4}`), ok: func(t []byte, s, e int) bool {
 		sixteen := e+5 <= len(t) && (t[e] == ' ' || t[e] == '-') && len(onlyDigits(t[e+1:e+5])) == 4 && !digit(t, e+5)
 		return alone(t, s, e) && !sixteen
 	}},
-	{"PHONE", regexp.MustCompile(`(?:91[ .\-]*|0)?(?:\(?[6-9]\d{4}\)?[ .\-]?\d{5}|[6-9]\d{2}[ .\-]\d{3}[ .\-]\d{4}|[6-9]\d{3}[ .\-]\d{3}[ .\-]\d{3}|[6-9]\d{3}[ .\-]\d{6}|[6-9]\d(?:[ .\-]\d{2}){4})`), bareNumber},
-	{"PHONE", regexp.MustCompile(`0\d{2,4}[ \-]\d{6,8}`), bareNumber},
-	{"AADHAAR", regexp.MustCompile(`\d{12}`), func(t []byte, s, e int) bool {
+	{kind: "PHONE", re: regexp.MustCompile(`(?:91[ .\-]*|0)?(?:\(?[6-9]\d{4}\)?[ .\-]?\d{5}|[6-9]\d{2}[ .\-]\d{3}[ .\-]\d{4}|[6-9]\d{3}[ .\-]\d{3}[ .\-]\d{3}|[6-9]\d{3}[ .\-]\d{6}|[6-9]\d(?:[ .\-]\d{2}){4})`), ok: bareNumber},
+	{kind: "PHONE", re: regexp.MustCompile(`0\d{2,4}[ \-]\d{6,8}`), ok: bareNumber},
+	{kind: "AADHAAR", re: regexp.MustCompile(`\d{12}`), ok: func(t []byte, s, e int) bool {
 		return alone(t, s, e) && (aadhaar.Match(before(t, s, 80)) || bareNumber(t, s, e))
 	}},
 }
@@ -158,11 +162,14 @@ func Find(s string) []Span {
 			continue
 		}
 		for from := 0; from < len(t); {
-			loc := r.re.FindIndex(t[from:])
+			loc := r.re.FindSubmatchIndex(t[from:])
 			if loc == nil {
 				break
 			}
 			a, b := from+loc[0], from+loc[1]
+			if r.part {
+				a, b = from+loc[2], from+loc[3]
+			}
 			if !r.ok(t, a, b) {
 				_, w := utf8.DecodeRune(t[a:])
 				from = a + w
