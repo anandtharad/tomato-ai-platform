@@ -107,6 +107,8 @@ type Extension struct {
 	RestorePII bool `json:"restore_pii"`
 	// PII set to "strict" also hides names, addresses and the like.
 	PII string `json:"pii"`
+	// ConversationID groups the calls of one agent run in the trace view.
+	ConversationID string `json:"conversation_id"`
 }
 
 type Request struct {

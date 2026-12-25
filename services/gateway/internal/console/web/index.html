@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato AI Platform</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='9' r='6' fill='%23d9372c'/%3E%3Cpath d='M8 5 5 2m3 3 3-3' stroke='%23277a34' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><span class="mark" aria-hidden="true"></span>Tomato AI Platform</h1>
+  <nav aria-label="Views"><a href="#overview">Overview</a><a href="#traces">Traces</a></nav>
+  <div class="range" role="group" aria-label="Time range">
+    <button data-hours="1">1 hour</button><button data-hours="6">6 hours</button><button data-hours="24">24 hours</button><button data-hours="168">7 days</button>
+  </div>
+  <span id="fresh" role="status"></span>
+</header>
+<p id="error" role="alert" hidden></p>
+
+<main id="overview">
+  <dl class="tiles" id="tiles"></dl>
+  <div class="pair">
+    <section><h2>Response time</h2><p class="sub">Successful requests, start to finish</p><div class="chart" id="latency"></div></section>
+    <section><h2>Requests</h2><p class="sub" id="traffic-sub"></p><div class="chart" id="traffic"></div></section>
+  </div>
+  <section><h2>Spend by team</h2><div class="scroll"><table id="teams"></table></div></section>
+  <section><h2>Models</h2><p class="sub">Resting means the circuit breaker is keeping traffic away after repeated failures</p><div class="scroll"><table id="models"></table></div></section>
+  <div class="pair">
+    <section><h2>Personal data hidden</h2><p class="sub">Values replaced before reaching a provider</p><div id="pii"></div></section>
+    <section><h2>Requests not answered</h2><p class="sub">Refused by a limit or policy, or failed</p><div id="refusals"></div></section>
+  </div>
+  <footer id="queue"></footer>
+</main>
+
+<main id="traces" hidden>
+  <form class="filters" id="filters">
+    <label>Show <select id="f-show"><option value="">Everything</option><option value="fallback">Used a fallback</option><option value="failed">Failed</option><option value="refused">Refused</option><option value="pii">Personal data hidden</option><option value="repaired">JSON repaired</option></select></label>
+    <label>Provider <select id="f-provider"><option value="">Any</option></select></label>
+    <label class="grow">Find <input id="f-q" type="search" placeholder="Team, request id or conversation id" autocomplete="off"></label>
+  </form>
+  <p class="sub" id="traces-note"></p>
+  <div class="scroll"><table id="trace-list"></table></div>
+</main>
+
+<main id="detail" hidden></main>
+<div id="tip" role="tooltip" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

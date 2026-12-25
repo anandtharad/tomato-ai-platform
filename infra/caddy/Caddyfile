@@ -1,5 +1,7 @@
 {$SITE_ADDRESS} {
 	header -Server
+	redir /dashboard /dashboard/
+	reverse_proxy /dashboard/* console:8080
 	reverse_proxy {
 		dynamic a gateway 8080 {
 			refresh 2s

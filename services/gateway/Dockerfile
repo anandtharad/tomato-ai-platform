@@ -9,6 +9,11 @@ FROM gcr.io/distroless/static-debian12:nonroot AS mockllm
 COPY --from=build /out/mockllm /out/healthcheck /
 ENTRYPOINT ["/mockllm"]
 
+FROM gcr.io/distroless/static-debian12:nonroot AS console
+COPY --from=build /out/console /out/healthcheck /
+EXPOSE 8080
+ENTRYPOINT ["/console"]
+
 FROM gcr.io/distroless/static-debian12:nonroot AS gateway
 COPY --from=build /out/gateway /out/healthcheck /
 EXPOSE 8080

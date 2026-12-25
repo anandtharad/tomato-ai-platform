@@ -14,7 +14,7 @@ import (
 
 const (
 	Stream    = "stream:traces"
-	maxLen    = 1_000_000
+	maxLen    = 20_000 // about 40 MB; Redis also holds budgets, so the queue must stay small
 	batchSize = 200
 	batchWait = 20 * time.Millisecond
 )
@@ -33,6 +33,7 @@ type Record struct {
 	TeamID           string         `json:"team_id"`
 	Team             string         `json:"team"`
 	KeyID            string         `json:"key_id"`
+	ConversationID   string         `json:"conversation_id,omitempty"`
 	Policy           string         `json:"policy"`
 	RequestedModel   string         `json:"requested_model"`
 	Provider         string         `json:"provider"`
@@ -59,6 +60,24 @@ type Record struct {
 	SchemaRepaired   bool           `json:"schema_repaired"`
 	Input            string         `json:"input,omitempty"`
 	Output           string         `json:"output,omitempty"`
+}
+
+// HealthPrefix is where each gateway posts its Health every few seconds.
+const HealthPrefix = "health:"
+
+// Health is one gateway's view of its providers.
+type Health struct {
+	Gateway  string        `json:"gateway"`
+	Dropped  int64         `json:"traces_dropped"`
+	Inflight int           `json:"inflight"`
+	Models   []ModelHealth `json:"models"`
+}
+
+type ModelHealth struct {
+	Provider string  `json:"provider"`
+	Model    string  `json:"model"`
+	Breaker  string  `json:"breaker"`
+	TTFT     float64 `json:"ttft_ms"`
 }
 
 type Recorder struct {

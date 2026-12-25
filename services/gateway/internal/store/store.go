@@ -68,6 +68,9 @@ func Open(ctx context.Context, url, pepper string) (*Store, error) {
 	return s, s.Reload(ctx)
 }
 
+// Pool is shared with the embedded console.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 func (s *Store) Close() { s.pool.Close() }
 
 func (s *Store) Version() int64 { return s.snap.Load().Version }

@@ -39,6 +39,23 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
 
+  # Drains the trace queue into Postgres and serves /dashboard/.
+  console:
+    build: {context: ../services/gateway, target: console}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+      CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?set in .env}
+    healthcheck:
+      test: ["CMD", "/healthcheck", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
   # Optional name and address detection: COMPOSE_PROFILES=strict GUARD_URL=http://guard:8082
   guard:
     profiles: [strict]
