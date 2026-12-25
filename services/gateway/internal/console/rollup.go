@@ -139,6 +139,8 @@ func (t *tally) merge(o *tally) {
 	}
 }
 
+func (t *tally) hits() int { return t.Exact + t.Similar + t.Shared }
+
 func rupees(micro int64) float64 { return float64(micro) / 1e6 }
 
 // row is the tally as the dashboard reads it.
@@ -294,12 +296,12 @@ func (c *Console) summary(ctx context.Context, start time.Time, step, res int) (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := map[string]any{"totals": []any{total.row(map[string]any{"rescued": total.Rescued, "overhead_p95": total.Overhead.at(0.95), "with_pii": total.WithPII, "repaired": total.Repaired, "estimated": total.Estimated,
+	out := map[string]any{"totals": []any{total.row(map[string]any{"rescued": total.Rescued, "overhead_p50": total.Overhead.at(0.5), "overhead_p95": total.Overhead.at(0.95), "ttft": total.TTFT.at(0.5), "with_pii": total.WithPII, "repaired": total.Repaired, "estimated": total.Estimated,
 		"cache_asked": total.Asked, "cache_exact": total.Exact, "cache_similar": total.Similar, "cache_shared": total.Shared, "saved": rupees(total.Saved)})}}
 
 	points := []map[string]any{}
 	for _, i := range sorted(series, func(a, b int) bool { return a < b }) {
-		points = append(points, series[i].row(map[string]any{"bucket": i}))
+		points = append(points, series[i].row(map[string]any{"bucket": i, "cached": series[i].hits()}))
 	}
 	out["series"] = points
 
@@ -309,21 +311,9 @@ func (c *Console) summary(ctx context.Context, start time.Time, step, res int) (
 		return x.Cost > y.Cost || x.Cost == y.Cost && (x.Requests > y.Requests || x.Requests == y.Requests && a < b)
 	})
 	for _, n := range order[:min(len(order), 40)] {
-		teams = append(teams, byTeam[n].row(map[string]any{"team": n}))
+		teams = append(teams, byTeam[n].row(map[string]any{"team": n, "asked": byTeam[n].Asked, "hits": byTeam[n].hits(), "saved": rupees(byTeam[n].Saved)}))
 	}
 	out["teams"] = teams
-
-	users := []map[string]any{}
-	order = sorted(byTeam, func(a, b string) bool {
-		x, y := byTeam[a], byTeam[b]
-		return x.Saved > y.Saved || x.Saved == y.Saved && (x.Asked > y.Asked || x.Asked == y.Asked && a < b)
-	})
-	for _, n := range order {
-		if t := byTeam[n]; t.Asked > 0 && len(users) < 10 {
-			users = append(users, map[string]any{"team": n, "asked": t.Asked, "hits": t.Exact + t.Similar + t.Shared, "saved": rupees(t.Saved)})
-		}
-	}
-	out["cache_teams"] = users
 
 	models := []map[string]any{}
 	for _, n := range sorted(byModel, func(a, b string) bool {

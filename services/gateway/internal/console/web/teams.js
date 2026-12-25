@@ -44,14 +44,16 @@ async function teamsPage() {
   table(t, [["Team"], ["Budget this month"], ["Routing"], ["Cache"], ["Keys", 1], ["Requests in 24 h", 1]], rows.map((x) => el("tr", {}, el("td", {}, el("a", { href: "#team-" + x.id }, x.name)), el("td", {}, budgetBar(x)),
     el("td", {}, POLICY[x.policy]), el("td", {}, x.cache ? "On" : el("span", { class: "muted" }, "Off")), num(x.keys || el("span", { class: "muted" }, "None")), num(count(x.requests)))), "No team matches.");
   const note = rows.length === 60 ? "The 60 busiest and newest. Search to find others." : "";
-  if ($("team-list")) { $("team-list").replaceChildren(t); $("team-note").textContent = note; return; } // keep a half-filled form
+  if ($("team-list")) { $("team-list").replaceChildren(t); $("team-note").textContent = note; return; } // keep the cursor in the search box
   let wait;
   const find = el("input", { type: "search", placeholder: "Find a team", "aria-label": "Find a team", value: teamQuery, oninput: (e) => { teamQuery = e.target.value; clearTimeout(wait); wait = setTimeout(() => refresh(true), 250); } });
-  const rpm = el("input", { type: "number", min: 1, value: 60, size: "8" });
-  $("teams-page").replaceChildren(el("section", {}, el("h2", {}, "Teams"), el("div", { class: "row" }, find, el("span", { class: "muted", id: "team-note" }, note)), el("div", { class: "scroll", id: "team-list" }, t)),
-    el("section", {}, el("h2", {}, "New team"), el("p", { class: "sub" }, "Comes with its first key, which works straight away."),
-      teamForm({ name: "", policy: "cheapest", budget_inr: 500, token_budget: null, hard_stop: true, strict_pii: false, cache: true, cache_threshold: 0.9, cache_ttl_seconds: 3600, blocked_topics: [] },
-        async (v) => { const made = await get("teams", { body: v }); fresh = { team: made.id, key: made.api_key }; location.hash = "team-" + made.id; }, { node: field("Requests a minute", rpm, "For the first key"), value: () => ({ rpm: Number(rpm.value) }) })));
+  const make = () => {
+    const rpm = el("input", { type: "number", min: 1, value: 60 });
+    openForm("New team", "Comes with its first key, which works straight away.", teamForm({ name: "", policy: "cheapest", budget_inr: 500, token_budget: null, hard_stop: true, strict_pii: false, cache: true, cache_threshold: 0.9, cache_ttl_seconds: 3600, blocked_topics: [] },
+      async (v) => { const made = await get("teams", { body: v }); fresh = { team: made.id, key: made.api_key }; location.hash = "team-" + made.id; }, { node: field("Requests a minute", rpm, "For the first key"), value: () => ({ rpm: Number(rpm.value) }) }));
+  };
+  $("teams-page").replaceChildren(head("Teams", "Who may use the platform, how much they may spend, and how their requests are routed.", act("New team", make, "main")),
+    el("div", {}, el("div", { class: "row", style: "margin:0 0 14px" }, find, el("span", { class: "muted", id: "team-note" }, note)), el("div", { class: "scroll", id: "team-list" }, t)));
 }
 
 async function teamPage(id) {
@@ -65,11 +67,10 @@ async function teamPage(id) {
   }), "This team has no keys.");
   table(log, [["When"], ["Change"]], t.changes.map((x) => el("tr", {}, el("td", {}, day(x.changed_at)), el("td", { class: "wrap" }, x.change))), "No changes yet.");
   const rpm = el("input", { type: "number", min: 1, value: 60, size: "8" });
-  $("team").replaceChildren(...[el("a", { href: "#teams" }, "← All teams"), el("h2", { class: "page" }, t.name), freshKey(id),
-    el("section", {}, el("h2", {}, "This month"), el("dl", { class: "facts" }, el("div", {}, el("dt", {}, "Spend"), el("dd", {}, budgetBar(t))), el("div", {}, el("dt", {}, "Tokens"), el("dd", {}, count(t.month_tokens) + (t.token_budget === null ? "" : " of " + count(t.token_budget)))),
-      el("div", {}, el("dt", {}, "Starts again"), el("dd", {}, t.resets_at ? day(t.resets_at) : "–"))), el("p", {}, el("a", { href: "#traces", onclick: () => { $("f-q").value = t.name; } }, "See this team's requests"))),
+  $("team").replaceChildren(...[el("a", { href: "#teams", class: "back" }, "← All teams"), head(t.name, `${POLICY[t.policy]} model first. ${t.cache ? "Reuses answers to repeated questions." : "Never reuses answers."}`, act("Change settings", () => openForm("Settings for " + t.name, "Changes reach every gateway within a second.", teamForm(t, async (v) => { await get("teams/" + id, { method: "PUT", body: v }); closeForm(); await refresh(); })), "main")), freshKey(id),
+    el("section", { class: "card" }, el("h2", {}, "This month"), el("dl", { class: "facts" }, el("div", {}, el("dt", {}, "Spend"), el("dd", {}, budgetBar(t))), el("div", {}, el("dt", {}, "Tokens"), el("dd", {}, count(t.month_tokens) + (t.token_budget === null ? "" : " of " + count(t.token_budget)))),
+      el("div", {}, el("dt", {}, "Starts again"), el("dd", {}, t.resets_at ? day(t.resets_at) : "–"))), el("p", { style: "margin:14px 0 0" }, el("a", { href: "#traces", onclick: () => { $("f-q").value = t.name; } }, "See this team's requests"))),
     el("section", {}, el("h2", {}, "Keys"), el("div", { class: "scroll" }, keys), el("div", { class: "row" }, el("label", {}, "Requests a minute ", rpm), act("Create a key", async () => { const k = await get(`teams/${id}/keys`, { body: { rpm: Number(rpm.value) } }); fresh = { team: id, key: k.api_key }; await refresh(); }))),
-    el("section", {}, el("h2", {}, "Settings"), el("p", { class: "sub" }, "Changes reach every gateway within a second."), teamForm(t, async (v) => { await get("teams/" + id, { method: "PUT", body: v }); await refresh(); })),
     el("section", {}, el("h2", {}, "What changed"), el("div", { class: "scroll" }, log))].filter(Boolean));
 }
 

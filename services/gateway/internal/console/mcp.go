@@ -77,7 +77,12 @@ func (c *Console) tools() []tool {
 				if show == "all" {
 					show = ""
 				}
-				return c.findTraces(ctx, url.Values{"show": {show}, "q": {str(in, "find")}, "provider": {str(in, "provider")}}, 30)
+				rows, err := c.findTraces(ctx, url.Values{"show": {show}, "q": {str(in, "find")}, "provider": {str(in, "provider")}}, 30)
+				for _, t := range rows {
+					t["asked"] = lastQuestion(t["input"])
+					delete(t, "input")
+				}
+				return rows, err
 			}},
 		{Name: "get_request", Description: "Everything recorded about one request: the prompt and reply (personal data replaced by placeholders), each provider tried, cost and timing.",
 			Input: schemaOf(map[string]any{"request_id": text("such as req_ABC…")}, "request_id"),
