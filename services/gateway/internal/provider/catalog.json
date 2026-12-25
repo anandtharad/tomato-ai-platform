@@ -20,6 +20,9 @@
       "name": "google", "protocol": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "key_env": "GOOGLE_API_KEY",
       "max_tokens_field": "max_tokens", "thought_signatures": true,
       "models": [
+        {"id": "gemini-3.1-flash-lite", "in": 0.25, "out": 1.50, "cached": 0.025, "quality": 70, "ttft_ms": 800, "vision": true, "drop_sampling": true, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "minimal"}},
+        {"id": "gemini-3.5-flash-lite", "in": 0.30, "out": 2.50, "cached": 0.03, "quality": 78, "ttft_ms": 750, "vision": true, "drop_sampling": true, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "minimal"}},
+        {"id": "gemini-4-hydrogen", "in": 1.50, "out": 7.50, "cached": 0.075, "quality": 90, "ttft_ms": 2500, "vision": true, "drop_sampling": true, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "low"}},
         {"id": "gemini-helium", "in": 1.50, "out": 7.50, "cached": 0.075, "quality": 88, "ttft_ms": 900, "vision": true, "drop_sampling": true, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "minimal"}}
       ]
     },
@@ -28,7 +31,8 @@
       "max_tokens_field": "max_completion_tokens", "parallel_tools": true, "seed": true, "schema_no_stream": true, "schema_no_tools": true,
       "models": [
         {"id": "openai/gpt-oss-20b", "in": 0.17, "out": 0.36, "cached": 0.085, "quality": 60, "ttft_ms": 250, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "low", "include_reasoning": false}},
-        {"id": "openai/gpt-oss-120b", "in": 0.33, "out": 0.71, "cached": 0.165, "quality": 76, "ttft_ms": 300, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "low", "include_reasoning": false}}
+        {"id": "openai/gpt-oss-120b", "in": 0.33, "out": 0.71, "cached": 0.165, "quality": 76, "ttft_ms": 300, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "low", "include_reasoning": false}},
+        {"id": "qwen/qwen3.8-27b", "in": 0.80, "out": 4.00, "cached": 0.40, "quality": 75, "ttft_ms": 300, "extra": {"reasoning_effort": "none"}}
       ]
     },
     {

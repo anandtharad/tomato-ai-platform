@@ -95,7 +95,7 @@ func run() error {
 		Router: route.New(catalog, time.Now), Client: provider.NewClient(), Recorder: recorder,
 	})
 
-	api := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
+	api := &http.Server{Addr: env("LISTEN_ADDR", ":"+env("PORT", "8080")), Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	metrics := &http.Server{Addr: env("METRICS_ADDR", ":9090"), Handler: s.Metrics(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 2)
 	for _, srv := range []*http.Server{api, metrics} {
