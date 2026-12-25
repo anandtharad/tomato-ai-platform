@@ -17,8 +17,10 @@ import (
 
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/llm"
+	"tomato/gateway/internal/pii"
 	"tomato/gateway/internal/provider"
 	"tomato/gateway/internal/route"
+	"tomato/gateway/internal/schema"
 	"tomato/gateway/internal/store"
 	"tomato/gateway/internal/trace"
 )
@@ -63,7 +65,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		policy = p
 	}
 	rec := &trace.Record{RequestID: id, Time: start.UTC(), TeamID: key.Team.ID, Team: key.Team.Slug, KeyID: key.ID, Policy: policy,
-		RequestedModel: req.Model, Stream: req.Stream, Tools: len(req.Tools) > 0, ConfigVersion: s.Store.Version()}
+		Stream: req.Stream, Tools: len(req.Tools) > 0, ConfigVersion: s.Store.Version()}
 	var waited time.Duration // time spent on providers, not on us
 	defer func() {
 		rec.LatencyMs = time.Since(start).Milliseconds()
@@ -79,6 +81,25 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, e)
 	}
 
+	checker, err := schema.For(req.ResponseFormat)
+	if err != nil {
+		reject(apiErr{400, "invalid_request_error", "invalid_json_schema", "The JSON schema could not be used: " + err.Error(), "response_format.json_schema.schema", 0})
+		return
+	}
+	// Everything after this line, traces included, sees placeholders only.
+	vault := pii.NewVault()
+	if err := vault.RedactRequest(&req); err != nil {
+		reject(apiErr{400, "invalid_request_error", "invalid_value", "messages could not be read", "messages", 0})
+		return
+	}
+	if !vault.Empty() {
+		rec.PII = vault.Counts()
+		w.Header().Set("X-Tomato-PII-Redacted", countList(rec.PII))
+	}
+	rec.Input = traceInput(req.Messages)
+	rec.RequestedModel = pii.NewVault().Redact(req.Model[:min(len(req.Model), 100)])
+	restore := req.Tomato != nil && req.Tomato.RestorePII && !vault.Empty()
+
 	if t := s.blockedTopic(key.Team.BlockedTopics, req.Messages); t != "" {
 		reject(apiErr{403, "content_policy_violation", "blocked_topic", fmt.Sprintf("Your team's content policy blocks this topic: %s.", t), "messages", 0})
 		return
@@ -91,7 +112,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	chaos := map[string]bool{}
 	if h := r.Header.Get("X-Tomato-Chaos"); s.Chaos && h != "" {
 		chaos = parseChaos(h)
-		rec.Chaos = h[:min(len(h), 200)]
+		rec.Chaos = pii.NewVault().Redact(h[:min(len(h), 200)])
 	}
 
 	dec, e := s.admit(r.Context(), w, key, id, &req, plan)
@@ -117,8 +138,25 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.TotalTimeout)
 	defer cancel()
-	out := s.execute(ctx, &req, plan, chaos, rec, &waited, &cost)
+	// JSON cannot be repaired once sent, so a checked reply is held until it is right.
+	whole := !req.Stream || checker != nil
+	out := s.execute(ctx, &req, plan, chaos, rec, &waited, &cost, whole)
+	var prior llm.Usage
+	var choices []llm.Choice
+	if out.call != nil && whole {
+		var problem string
+		if out, choices, prior, problem = s.checked(ctx, &req, plan, chaos, rec, &waited, &cost, checker, out); problem != "" {
+			tokens = prior.TotalTokens
+			rec.PromptTokens, rec.CompletionTokens, rec.CostMicroINR = prior.PromptTokens, prior.CompletionTokens, cost
+			setAttemptHeaders(w, rec, policy)
+			reject(apiErr{422, "invalid_response_error", "schema_validation_failed", "The model's reply did not match the JSON schema, even after one repair attempt:\n" + problem, "response_format", 0})
+			return
+		}
+	}
 	rec.Fallbacks = max(0, len(rec.Attempts)-1)
+	if rec.SchemaRepaired && rec.Fallbacks > 0 {
+		rec.Fallbacks-- // the repair call is not a fallback
+	}
 	setAttemptHeaders(w, rec, policy)
 	if out.call == nil {
 		if r.Context().Err() != nil {
@@ -143,6 +181,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		micro := c.model.CostMicroINR(u, s.FXInrPerUSD)
 		cost += micro
+		u = addUsage(prior, u)
 		tokens = u.TotalTokens
 		rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated, rec.CostMicroINR = u.PromptTokens, u.CompletionTokens, est, cost
 		rec.CachedTokens, _ = u.Cached()
@@ -151,14 +190,26 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := replyMeta{ID: "chatcmpl-" + strings.TrimPrefix(id, "req_"), Created: start.Unix(), Model: rec.Model}
 	rec.Status = 200
+	defer func() { rec.Output = traceOutput(c, choices) }()
 	if req.Stream {
-		s.stream(w, r, &req, c, rec, reply, account)
+		if whole {
+			c.replay(choices)
+		}
+		var rs *pii.Restorer
+		if restore {
+			rs = vault.Restorer()
+		}
+		s.stream(w, r, &req, c, rec, reply, account, rs)
 		return
 	}
 	c.report(route.Success)
 	u := account()
+	sent := choices
+	if restore {
+		sent = restoreChoices(vault, choices)
+	}
 	writeJSON(w, 200, map[string]any{"id": reply.ID, "object": "chat.completion", "created": reply.Created, "model": reply.Model,
-		"choices": c.agg.Result(), "usage": u, "x_tomato": s.extra(rec)})
+		"choices": sent, "usage": u, "x_tomato": s.extra(rec)})
 }
 
 func extPolicy(r *llm.Request) string {
@@ -176,7 +227,8 @@ type replyMeta struct {
 
 func (s *Server) extra(rec *trace.Record) map[string]any {
 	return map[string]any{"request_id": rec.RequestID, "provider": rec.Provider, "policy": rec.Policy, "attempts": rec.Attempts,
-		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated}
+		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated,
+		"guardrails": map[string]any{"pii_redacted": rec.PII, "schema_repaired": rec.SchemaRepaired}}
 }
 
 func setAttemptHeaders(w http.ResponseWriter, rec *trace.Record, policy string) {
@@ -258,7 +310,7 @@ func finalError(o outcome) apiErr {
 	return apiErr{502, "server_error", "provider_error", "Every provider failed. Last error: " + o.err.Outcome + ".", "", time.Second}
 }
 
-func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request, c *call, rec *trace.Record, meta replyMeta, account func() llm.Usage) {
+func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request, c *call, rec *trace.Record, meta replyMeta, account func() llm.Usage, restorer *pii.Restorer) {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")
 	h.Set("Cache-Control", "no-cache")
@@ -298,6 +350,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request
 				d.Role, started[x.Index] = "assistant", true
 			} else if x.FinishReason == nil && d.Content == nil && d.Refusal == nil && len(d.ToolCalls) == 0 {
 				continue
+			}
+			if restorer != nil {
+				restoreDelta(restorer, x.Index, &d, x.FinishReason != nil)
 			}
 			x.Delta = d
 			keep = append(keep, x)

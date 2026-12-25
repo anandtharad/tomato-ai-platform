@@ -19,11 +19,12 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 ## What happens to a request
 
 1. **Authenticate** against an in-memory snapshot of teams and keys. Postgres can be down.
-2. **Blocked topics**: keyword match on user messages, 403 if it hits.
+2. **Guard**: phone numbers, emails, Aadhaar, PAN, UPI, cards and GSTINs become placeholders such as `[PHONE_1]`, in any Indian script's digits. Providers, traces and logs only ever see the placeholders. Then blocked topics: a keyword match on user messages, 403 if it hits.
 3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
 4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers. Free backup providers always come last.
 5. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
-6. **Reply**, then settle the exact cost and write a trace after the response is finished.
+6. **Check JSON**: if the caller gave a `response_format`, the reply is validated, with one repair attempt and then a 422.
+7. **Reply**, then settle the exact cost and write a trace after the response is finished.
 
 | Situation | Behaviour |
 |---|---|
@@ -43,10 +44,12 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 
 | | |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI format, plus optional `"tomato": {"policy": "best"}` |
+| `POST /v1/chat/completions` | OpenAI format, plus optional `"tomato": {"policy": "best", "restore_pii": true}` |
 | `GET /v1/models`, `GET /v1/usage` | models; this team's spend |
 | `POST /api/eval/team`, `GET /api/eval/providers` | grader hooks, only with `EVAL_HOOKS_ENABLED=true` |
 | `:9090/metrics` | Prometheus, private network only |
+
+Replies contain placeholders unless `restore_pii` is set. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
 
 `logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
 
@@ -55,15 +58,15 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 ```bash
 make test lint                                                                    # TEST_REDIS_URL enables the budget tests
 BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py   # any deployment, uses the official SDK
-BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py
+BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py tests/conformance/test_guardrails.py
 ```
 
 The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
 
-**Preliminary overhead**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. The semantic cache and guardrails will add to this.
+**Preliminary overhead**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. Redaction adds about 0.3 ms per 1,000 characters. The semantic cache will add more.
 
 ## What is not built
 
-PII redaction, JSON-schema validation and repair, semantic cache, prompt registry, evals, trace store and dashboard, control-plane API and admin UI, refund agent. Prompts and answers are not logged anywhere until redaction exists.
+Semantic cache, prompt registry, evals, trace store and dashboard, control-plane API and admin UI, refund agent.
 
 Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

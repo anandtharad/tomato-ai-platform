@@ -102,6 +102,9 @@ type ResponseFormat struct {
 
 type Extension struct {
 	Policy string `json:"policy"`
+	// RestorePII puts real values back into the reply; by default the caller
+	// sees placeholders too.
+	RestorePII bool `json:"restore_pii"`
 }
 
 type Request struct {

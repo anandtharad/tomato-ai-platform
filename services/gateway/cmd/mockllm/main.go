@@ -158,7 +158,7 @@ func serve(w http.ResponseWriter, r *http.Request, anthropic bool, delay int) {
 		return
 	}
 	tool := toolName(b)
-	words := strings.Fields(reply(b, p, model))
+	words := strings.Fields(reply(b, p, model, mode))
 	limit := 0
 	for _, k := range []string{"max_tokens", "max_completion_tokens"} {
 		if v, ok := b[k].(float64); ok {
@@ -289,9 +289,22 @@ func toolName(b obj) string {
 	return name
 }
 
-func reply(b obj, p, model string) string {
+func reply(b obj, p, model, mode string) string {
 	if j, _ := json.Marshal(b); strings.Contains(string(j), "json_schema") {
+		repairing := strings.Contains(string(j), "did not satisfy")
+		switch {
+		case mode == "fenced":
+			return "Sure! ```json\n{\"decision\":\"refund\"}\n```"
+		case mode == "badjson_always", mode == "badjson" && !repairing:
+			return `{"decision":5}`
+		}
 		return `{"decision":"refund"}`
+	}
+	// "echo" repeats the user's last message, to show what the provider saw.
+	if j, _ := json.Marshal(b["messages"]); strings.Contains(string(j), "ECHO ") {
+		s := string(j)
+		s = s[strings.LastIndex(s, "ECHO ")+5:]
+		return s[:strings.IndexAny(s, "\"\\")]
 	}
 	return fmt.Sprintf("Mock reply from %s model %s: your order is on the way.", p, model)
 }

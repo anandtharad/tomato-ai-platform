@@ -26,7 +26,7 @@ jobs:
       - run: make env mock
       - run: python -m pytest -q -n 4 tests/conformance/test_contract.py
         env: {BASE_URL: "http://localhost"}
-      - run: python -m pytest -q tests/conformance/test_faults.py
+      - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_guardrails.py
         env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090"}
       - if: failure()
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.mock.yml logs --tail 200

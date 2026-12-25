@@ -14,3 +14,5 @@
 | Redis pub/sub and Postgres NOTIFY | NOTIFY, a 10 s poll, and a check on unknown keys | one mechanism fewer; a new key works at once on every replica |
 | Redis Stack, two databases in one instance | plain Redis; the cache gets its own instance | eviction policy is per instance, so a cache sharing it could evict budgets |
 | No platform-wide limit | daily cap, ₹500 by default | the grader hook is public, so anyone could create a funded team |
+| Aadhaar needs a valid checksum, PAN a valid 4th letter | neither is checked | `1234 5678 9012` and `ABCDE1234F` would have reached the provider; a mistyped number is still private |
+| Real values restored in replies by default | opt in with `restore_pii` | a reply with a phone number in it should not be the default |
