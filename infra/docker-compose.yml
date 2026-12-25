@@ -47,6 +47,8 @@ services:
       DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
       REDIS_URL: redis://redis:6379/0
       CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?set in .env}
+      KEY_PEPPER: ${KEY_PEPPER}
+      GATEWAY_URL: http://gateway:8080
     healthcheck:
       test: ["CMD", "/healthcheck", "http://localhost:8080/healthz"]
       interval: 5s

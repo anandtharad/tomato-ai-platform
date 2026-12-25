@@ -1,0 +1,340 @@
+{
+ "slug": "refund_triage",
+ "versions": [
+  {
+   "note": "First attempt",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You triage refund requests for Tomato, a food delivery app. Decide what to do and give the main reason. Reply in JSON with decision and reason."
+    },
+    {
+     "role": "user",
+     "content": "Complaint: {{complaint}}\nMinutes late: {{minutes_late}}\nHours since delivery: {{hours_since_delivery}}"
+    }
+   ],
+   "variables": {
+    "complaint": "string",
+    "minutes_late": "number",
+    "hours_since_delivery": "number"
+   },
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "triage",
+     "strict": true,
+     "schema": {
+      "type": "object",
+      "properties": {
+       "decision": {
+        "type": "string",
+        "enum": [
+         "full_refund",
+         "partial_refund",
+         "no_refund",
+         "escalate"
+        ]
+       },
+       "reason": {
+        "type": "string",
+        "enum": [
+         "SAFETY",
+         "WRONG_ORDER",
+         "MISSING_ITEM",
+         "QUALITY",
+         "LATE",
+         "CHANGED_MIND"
+        ]
+       }
+      },
+      "required": [
+       "decision",
+       "reason"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "max_tokens": 300
+  },
+  {
+   "note": "Spells out the refund policy",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You triage refund requests for Tomato, a food delivery app. Apply the first rule that fits and reply in JSON with decision and reason.\n1. Illness, an allergic reaction, or anything in the food that is not food: escalate, SAFETY.\n2. The whole order was someone else's or for another restaurant: full_refund, WRONG_ORDER.\n3. One or more items missing: partial_refund, MISSING_ITEM.\n4. Cold, stale, spilled, undercooked or badly made food: full_refund if reported within 3 hours of delivery, otherwise no_refund. Reason QUALITY.\n5. Late delivery is the only problem: partial_refund if 45 or more minutes late, otherwise no_refund. Reason LATE.\n6. The customer no longer wants it, ordered by mistake or dislikes the taste: no_refund, CHANGED_MIND."
+    },
+    {
+     "role": "user",
+     "content": "Complaint: {{complaint}}\nMinutes late: {{minutes_late}}\nHours since delivery: {{hours_since_delivery}}"
+    }
+   ],
+   "variables": {
+    "complaint": "string",
+    "minutes_late": "number",
+    "hours_since_delivery": "number"
+   },
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "triage",
+     "strict": true,
+     "schema": {
+      "type": "object",
+      "properties": {
+       "decision": {
+        "type": "string",
+        "enum": [
+         "full_refund",
+         "partial_refund",
+         "no_refund",
+         "escalate"
+        ]
+       },
+       "reason": {
+        "type": "string",
+        "enum": [
+         "SAFETY",
+         "WRONG_ORDER",
+         "MISSING_ITEM",
+         "QUALITY",
+         "LATE",
+         "CHANGED_MIND"
+        ]
+       }
+      },
+      "required": [
+       "decision",
+       "reason"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "max_tokens": 300
+  }
+ ],
+ "dataset": "refund_cases",
+ "items": [
+  {
+   "variables": {
+    "complaint": "The biryani was ice cold and tasted old.",
+    "minutes_late": 10,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "full_refund",
+    "reason": "QUALITY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Dal was cold when I opened it, telling you now.",
+    "minutes_late": 5,
+    "hours_since_delivery": 26
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "QUALITY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "I was throwing up all night after eating the prawns.",
+    "minutes_late": 0,
+    "hours_since_delivery": 14
+   },
+   "expected": {
+    "decision": "escalate",
+    "reason": "SAFETY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Found a piece of glass in my salad!",
+    "minutes_late": 12,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "escalate",
+    "reason": "SAFETY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "My son is allergic to nuts, the note said no nuts, and his face swelled up.",
+    "minutes_late": 3,
+    "hours_since_delivery": 2
+   },
+   "expected": {
+    "decision": "escalate",
+    "reason": "SAFETY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "You sent me a stranger's order, two pizzas, I ordered dosa.",
+    "minutes_late": 8,
+    "hours_since_delivery": 0.5
+   },
+   "expected": {
+    "decision": "full_refund",
+    "reason": "WRONG_ORDER"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Yeh mera order hi nahi hai, kisi aur ka naam likha hai.",
+    "minutes_late": 15,
+    "hours_since_delivery": 0.3
+   },
+   "expected": {
+    "decision": "full_refund",
+    "reason": "WRONG_ORDER"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "The garlic naan was not in the bag, rest was fine.",
+    "minutes_late": 0,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "partial_refund",
+    "reason": "MISSING_ITEM"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Ordered 3 rolls, got only 2.",
+    "minutes_late": 20,
+    "hours_since_delivery": 5
+   },
+   "expected": {
+    "decision": "partial_refund",
+    "reason": "MISSING_ITEM"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "raita missing tha packet mein",
+    "minutes_late": 50,
+    "hours_since_delivery": 0.5
+   },
+   "expected": {
+    "decision": "partial_refund",
+    "reason": "MISSING_ITEM"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Food was good but it came so late, guests had left.",
+    "minutes_late": 62,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "partial_refund",
+    "reason": "LATE"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Late by 20 minutes, I want my money back.",
+    "minutes_late": 20,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "LATE"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Exactly 45 minutes late, unacceptable. Food was okay.",
+    "minutes_late": 45,
+    "hours_since_delivery": 2
+   },
+   "expected": {
+    "decision": "partial_refund",
+    "reason": "LATE"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Took forever to arrive, everything else fine.",
+    "minutes_late": 30,
+    "hours_since_delivery": 0.5
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "LATE"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "I ordered the wrong thing by mistake, please refund.",
+    "minutes_late": 0,
+    "hours_since_delivery": 0.5
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "CHANGED_MIND"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Too spicy for my taste, did not like it.",
+    "minutes_late": 5,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "CHANGED_MIND"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Soup had leaked all over the bag, nothing left to eat.",
+    "minutes_late": 10,
+    "hours_since_delivery": 2
+   },
+   "expected": {
+    "decision": "full_refund",
+    "reason": "QUALITY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Chicken was raw inside. I noticed yesterday.",
+    "minutes_late": 0,
+    "hours_since_delivery": 20
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "QUALITY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Came an hour late and the noodles were cold and soggy.",
+    "minutes_late": 60,
+    "hours_since_delivery": 1
+   },
+   "expected": {
+    "decision": "full_refund",
+    "reason": "QUALITY"
+   }
+  },
+  {
+   "variables": {
+    "complaint": "Bhook nahi hai ab, cancel karke paise wapas karo.",
+    "minutes_late": 0,
+    "hours_since_delivery": 0.2
+   },
+   "expected": {
+    "decision": "no_refund",
+    "reason": "CHANGED_MIND"
+   }
+  }
+ ]
+}

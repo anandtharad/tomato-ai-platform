@@ -25,11 +25,13 @@ nav a[aria-current] { color: var(--ink); border-color: var(--brand); font-weight
 .range button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 #fresh { color: var(--ink-2); font-size: 12px; min-width: 9.5em; }
 #error { margin: 16px 24px 0; padding: 10px 14px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad-ink); }
-main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 16px; }
+main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 main > *, .pair > * { min-width: 0; }
 main.stale { opacity: .55; }
 section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; }
 h2 { font-size: 14px; margin: 0 0 2px; }
+h2 .state, h2 .muted { margin-left: 10px; font-weight: 500; }
+h2 .state:only-child { margin-left: 0; }
 .sub { margin: 0 0 10px; color: var(--ink-2); font-size: 13px; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); margin: 0; background: var(--line); gap: 1px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -65,7 +67,7 @@ footer { color: var(--ink-2); font-size: 13px; }
 .filters { display: flex; flex-wrap: wrap; gap: 12px 20px; }
 .filters label { color: var(--ink-2); font-size: 13px; display: flex; gap: 8px; align-items: center; }
 .filters .grow { flex: 1 1 260px; } .filters input { flex: 1; min-width: 0; }
-select, input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
+select, input { max-width: 100%; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
 #traces .scroll { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 4px 18px; }
 #trace-list tbody tr { cursor: pointer; } #trace-list tbody tr:hover td { background: var(--page); }
 a { color: inherit; text-underline-offset: 2px; }
@@ -82,3 +84,19 @@ mark { background: color-mix(in srgb, var(--warn) 32%, transparent); color: inhe
 #tip b { margin-right: 6px; }
 a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible, tr:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
 @media (max-width: 600px) { header, main { padding-left: 16px; padding-right: 16px; } .range { margin-left: 0; } .fall { grid-template-columns: 1fr; } .msg { grid-template-columns: 1fr; gap: 4px; } }
+h2.page { font-size: 20px; margin: 0; }
+.wrap { white-space: normal; min-width: 150px; overflow-wrap: anywhere; }
+.cases .wrap:first-child { min-width: 260px; } .cases td { vertical-align: top; } .cases a { text-decoration: none; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 10px; }
+.act { font: inherit; padding: 6px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; text-decoration: none; }
+.act:hover { border-color: var(--ink-2); } .act:disabled { opacity: .5; cursor: progress; }
+.act.main { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 10px; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; } .stack > span:first-child { color: var(--ink-2); font-size: 13px; } .stack .row { margin-top: 0; }
+.stack select { justify-self: start; }
+textarea { font: 12.5px/1.5 var(--mono); width: 100%; color: var(--ink); background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; resize: vertical; }
+.diff { margin: 10px 0 6px; padding: 10px 0; background: var(--page); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff span { display: block; padding: 0 12px 0 28px; text-indent: -16px; }
+.diff .add { background: color-mix(in srgb, var(--good) 16%, transparent); } .diff .del { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.meter.wide { width: 240px; }
+textarea:focus-visible, .act:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }

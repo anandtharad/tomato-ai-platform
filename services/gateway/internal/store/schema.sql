@@ -34,3 +34,40 @@ CREATE OR REPLACE TRIGGER teams_bump AFTER INSERT OR UPDATE OR DELETE ON teams
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
 CREATE OR REPLACE TRIGGER api_keys_bump AFTER INSERT OR UPDATE OR DELETE ON api_keys
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
+
+CREATE TABLE IF NOT EXISTS prompt_versions (
+  slug       text NOT NULL,
+  version    integer NOT NULL,
+  body       jsonb NOT NULL,
+  note       text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (slug, version)
+);
+CREATE TABLE IF NOT EXISTS prompt_labels (
+  slug     text NOT NULL,
+  label    text NOT NULL,
+  version  integer NOT NULL,
+  moved_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (slug, label),
+  FOREIGN KEY (slug, version) REFERENCES prompt_versions (slug, version)
+);
+CREATE TABLE IF NOT EXISTS prompt_moves (
+  id           bigserial PRIMARY KEY,
+  slug         text NOT NULL,
+  label        text NOT NULL,
+  from_version integer,
+  to_version   integer NOT NULL,
+  reason       text NOT NULL,
+  run_id       uuid,
+  forced       boolean NOT NULL DEFAULT false,
+  moved_at     timestamptz NOT NULL DEFAULT now()
+);
+-- "What was version 2?" must always have the same answer.
+CREATE OR REPLACE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'prompt versions cannot be changed; add a new version'; END $$;
+CREATE OR REPLACE TRIGGER prompt_versions_fixed BEFORE UPDATE OR DELETE ON prompt_versions
+  FOR EACH ROW EXECUTE FUNCTION refuse_change();
+CREATE OR REPLACE TRIGGER prompt_versions_bump AFTER INSERT ON prompt_versions
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
+CREATE OR REPLACE TRIGGER prompt_labels_bump AFTER INSERT OR UPDATE OR DELETE ON prompt_labels
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_config();

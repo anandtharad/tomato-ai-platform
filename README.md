@@ -56,13 +56,37 @@ Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` 
 
 `logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
 
+## Prompts and evals
+
+Prompts live in a registry, not in application code. A version never changes once saved; `production` points at one of them.
+
+```json
+{"model": "auto", "messages": [], "tomato": {"prompt": {"slug": "refund_triage",
+  "variables": {"complaint": "Biryani was cold", "minutes_late": 10, "hours_since_delivery": 1}}}}
+```
+
+Missing, extra or wrongly typed variables are a 400. The version used is in the `X-Tomato-Prompt` header and on the trace.
+
+Evals run the same cases through several versions and models, with fallback off, and report accuracy, latency, cost and cost per right answer. Going live needs a run where the new version is better with at least 95% confidence (10,000 bootstrap resamples over cases), or no worse and cheaper; otherwise a person must give a reason, which is kept. A change reaches every gateway in under a second, with no deploy.
+
+An example ships with the platform. On 2026-12-25, 20 cases on real models:
+
+| Version | Model | Accuracy | p50 | p95 | ₹ per 1,000 calls |
+|---|---|---|---|---|---|
+| 1 | openai/gpt-oss-120b | 60% | 400 ms | 549 ms | 11.67 |
+| 1 | gemini-3.5-flash-lite | 65% | 684 ms | 2,911 ms | 6.64 |
+| 2, spells out the policy | openai/gpt-oss-120b | 100% | 398 ms | 573 ms | 14.37 |
+| 2, spells out the policy | gemini-3.5-flash-lite | 95% | 666 ms | 1,188 ms | 10.80 |
+
+The cases were written alongside the policy in version 2, so this shows the tooling works, not how well either prompt handles real complaints.
+
 ## Tests
 
 ```bash
 make test lint                                                                    # TEST_REDIS_URL enables the budget tests
 BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py   # any deployment, uses the official SDK
 BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py tests/conformance/test_guardrails.py
-BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py
+BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py
 ```
 
 The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
@@ -71,6 +95,6 @@ The simulator enforces the providers' documented quirks, so a request the real A
 
 ## What is not built
 
-Semantic cache, prompt registry, evals, control-plane API and admin UI, refund agent.
+Semantic cache, an LLM judge for open-ended answers, screens for managing teams, keys and budgets, refund agent.
 
 Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

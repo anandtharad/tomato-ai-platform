@@ -49,7 +49,31 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req llm.Request
-	if e := decode(w, r, &req); e != nil {
+	promptUsed := ""
+	fill := func(q *llm.Request) *apiErr {
+		if q.Tomato == nil || q.Tomato.Prompt == nil {
+			return nil
+		}
+		ref := q.Tomato.Prompt
+		label := ref.Label
+		if label == "" {
+			label = "production"
+		}
+		v, err := s.Store.Prompt(ref.Slug, label, ref.Version)
+		if err == nil {
+			err = v.Apply(q, ref.Variables)
+		}
+		if err != nil {
+			return &apiErr{400, "invalid_request_error", "invalid_prompt", err.Error(), "tomato.prompt", 0}
+		}
+		promptUsed = fmt.Sprintf("%s@%d", v.Slug, v.Version)
+		if ref.Version == 0 {
+			promptUsed += " (" + label + ")"
+		}
+		w.Header().Set("X-Tomato-Prompt", promptUsed)
+		return nil
+	}
+	if e := decode(w, r, &req, fill); e != nil {
 		fail(w, *e)
 		return
 	}
@@ -65,7 +89,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		policy = p
 	}
 	rec := &trace.Record{RequestID: id, Time: start.UTC(), TeamID: key.Team.ID, Team: key.Team.Slug, KeyID: key.ID, Policy: policy,
-		Stream: req.Stream, Tools: len(req.Tools) > 0, ConfigVersion: s.Store.Version()}
+		Stream: req.Stream, Tools: len(req.Tools) > 0, Prompt: promptUsed, ConfigVersion: s.Store.Version()}
 	var waited time.Duration // time spent on providers, not on us
 	defer func() {
 		rec.LatencyMs = time.Since(start).Milliseconds()
@@ -120,6 +144,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if len(plan) == 0 {
 		reject(apiErr{400, "invalid_request_error", "unsupported_combination", "No configured model supports this combination of images, n, tools and response_format.", "", 0})
 		return
+	}
+	if req.Tomato != nil && req.Tomato.Fallback != nil && !*req.Tomato.Fallback {
+		if m := s.Router.Catalog.Find(req.Model); m == nil || plan[0] != m {
+			reject(apiErr{400, "invalid_request_error", "model_unavailable", "With fallback off, model must be one this gateway serves and it must support the request.", "model", 0})
+			return
+		}
+		plan = plan[:1]
 	}
 	chaos := map[string]bool{}
 	if h := r.Header.Get("X-Tomato-Chaos"); s.Chaos && h != "" {
@@ -239,7 +270,7 @@ type replyMeta struct {
 
 func (s *Server) extra(rec *trace.Record) map[string]any {
 	return map[string]any{"request_id": rec.RequestID, "provider": rec.Provider, "policy": rec.Policy, "attempts": rec.Attempts,
-		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated,
+		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated, "prompt": rec.Prompt, "latency_ms": time.Since(rec.Time).Milliseconds(),
 		"guardrails": map[string]any{"pii_redacted": rec.PII, "schema_repaired": rec.SchemaRepaired}}
 }
 

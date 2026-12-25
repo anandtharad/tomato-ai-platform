@@ -22,7 +22,7 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
 5. **Settings → Networking → Generate Domain.**
 6. Check it: `curl https://<domain>/readyz` should list your providers with `"upstream":"live"`. The dashboard is at `https://<domain>/dashboard/`; any username works.
 
-With `CONSOLE_PASSWORD` set, the gateway also runs trace storage and the dashboard, which saves a service. To run them separately, deploy the repository again with the start command `/console` and give the password to that service only.
+With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the dashboard, which saves a service. To run them separately, deploy the repository again with the start command `/console`, the same `DATABASE_URL`, `REDIS_URL` and `KEY_PEPPER`, the password, and `GATEWAY_URL` pointing at the gateway.
 
 ## Optional: strict PII mode
 

@@ -10,6 +10,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"tomato/gateway/internal/prompt"
 )
 
 //go:embed schema.sql
@@ -43,6 +46,7 @@ type Key struct {
 type Snapshot struct {
 	Version int64
 	keys    map[string]*Key
+	prompts map[string]*prompt.Prompt
 }
 
 type Store struct {
@@ -84,7 +88,7 @@ func (s *Store) Reload(ctx context.Context) error {
 func (s *Store) reloadLocked(ctx context.Context) error {
 	// Repeatable read: the version, teams and keys must describe one moment.
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		next := &Snapshot{keys: map[string]*Key{}}
+		next := &Snapshot{keys: map[string]*Key{}, prompts: map[string]*prompt.Prompt{}}
 		if err := tx.QueryRow(ctx, "SELECT version FROM config_version").Scan(&next.Version); err != nil {
 			return err
 		}
@@ -118,9 +122,98 @@ func (s *Store) reloadLocked(ctx context.Context) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		if err := loadPrompts(ctx, tx, next.prompts); err != nil {
+			return err
+		}
 		s.snap.Store(next)
 		return nil
 	})
+}
+
+func loadPrompts(ctx context.Context, tx pgx.Tx, into map[string]*prompt.Prompt) error {
+	rows, err := tx.Query(ctx, "SELECT slug, version, body FROM prompt_versions")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		v := &prompt.Version{}
+		var slug string
+		var n int
+		if err := rows.Scan(&slug, &n, v); err != nil {
+			return err
+		}
+		v.Slug, v.Version = slug, n
+		if into[slug] == nil {
+			into[slug] = &prompt.Prompt{Versions: map[int]*prompt.Version{}, Labels: map[string]int{}}
+		}
+		into[slug].Versions[n] = v
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, "SELECT slug, label, version FROM prompt_labels")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var slug, label string
+		var n int
+		if err := rows.Scan(&slug, &label, &n); err != nil {
+			return err
+		}
+		into[slug].Labels[label] = n
+	}
+	return rows.Err()
+}
+
+// Prompt finds a version by number, or by label when n is 0.
+func (s *Store) Prompt(slug, label string, n int) (*prompt.Version, error) {
+	p := s.snap.Load().prompts[slug]
+	if p == nil {
+		return nil, fmt.Errorf("there is no prompt named %q", slug)
+	}
+	if n == 0 {
+		if n = p.Labels[label]; n == 0 {
+			return nil, fmt.Errorf("prompt %q has no version labelled %q", slug, label)
+		}
+	}
+	if v := p.Versions[n]; v != nil {
+		return v, nil
+	}
+	return nil, fmt.Errorf("prompt %q has no version %d", slug, n)
+}
+
+// IssueKey makes a key for an internal team, creating the team if needed.
+// The caller revokes it when done.
+func (s *Store) IssueKey(ctx context.Context, slug string, budgetMicro int64, rpm int) (id, token string, err error) {
+	idb := make([]byte, 6)
+	if _, err := rand.Read(idb); err != nil {
+		return "", "", err
+	}
+	id = hex.EncodeToString(idb)
+	secret, err := randomSecret(32)
+	if err != nil {
+		return "", "", err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var team string
+		if err := tx.QueryRow(ctx, `INSERT INTO teams (slug, budget_micro) VALUES ($1, $2)
+			ON CONFLICT (slug) DO UPDATE SET budget_micro = $2 RETURNING id::text`, slug, budgetMicro).Scan(&team); err != nil {
+			return err
+		}
+		// A crash can leave a key nobody holds the secret to.
+		if _, err := tx.Exec(ctx, "DELETE FROM api_keys WHERE team_id = $1 AND created_at < now() - interval '12 hours'", team); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO api_keys (key_id, team_id, secret_hmac, rpm) VALUES ($1,$2,$3,$4)", id, team, s.hash(secret), rpm)
+		return err
+	})
+	return id, "tmt_live_" + id + "_" + secret, err
+}
+
+func (s *Store) RevokeKey(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, "DELETE FROM api_keys WHERE key_id = $1", id)
+	return err
 }
 
 // Watch reloads on every change notification, and polls in case one is missed.

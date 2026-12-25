@@ -109,6 +109,11 @@ type Extension struct {
 	PII string `json:"pii"`
 	// ConversationID groups the calls of one agent run in the trace view.
 	ConversationID string `json:"conversation_id"`
+	// Prompt fetches a registry prompt by label (production unless given) or by
+	// exact version, and fills in its variables.
+	Prompt *PromptRef `json:"prompt"`
+	// Fallback set to false keeps the request on the named model, for evals.
+	Fallback *bool `json:"fallback"`
 }
 
 type Request struct {
@@ -130,6 +135,13 @@ type Request struct {
 	ResponseFormat      *ResponseFormat `json:"response_format"`
 	User                string          `json:"user"`
 	Tomato              *Extension      `json:"tomato"`
+}
+
+type PromptRef struct {
+	Slug      string         `json:"slug"`
+	Label     string         `json:"label"`
+	Version   int            `json:"version"`
+	Variables map[string]any `json:"variables"`
 }
 
 type StreamOptions struct {

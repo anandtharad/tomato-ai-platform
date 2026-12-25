@@ -56,6 +56,7 @@ type Record struct {
 	BreakerSkipped   []string       `json:"breaker_skipped,omitempty"`
 	Chaos            string         `json:"chaos,omitempty"`
 	ConfigVersion    int64          `json:"config_version"`
+	Prompt           string         `json:"prompt,omitempty"` // slug@version (label)
 	PII              map[string]int `json:"pii,omitempty"`
 	SchemaRepaired   bool           `json:"schema_repaired"`
 	Input            string         `json:"input,omitempty"`

@@ -1,4 +1,4 @@
-// console runs trace storage and the dashboard as a service of their own.
+// console runs trace storage, evals and the dashboard as a service of their own.
 package main
 
 import (
@@ -10,10 +10,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	"tomato/gateway/internal/console"
+	"tomato/gateway/internal/store"
 )
 
 func main() {
@@ -27,21 +27,21 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	st, err := store.Open(ctx, os.Getenv("DATABASE_URL"), os.Getenv("KEY_PEPPER"))
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer st.Close()
 	opt, err := redis.ParseURL(os.Getenv("REDIS_URL"))
 	if err != nil {
 		return err
 	}
-	c, err := console.New(ctx, pool, redis.NewClient(opt), os.Getenv("CONSOLE_PASSWORD"))
+	c, err := console.New(ctx, st, redis.NewClient(opt), os.Getenv("CONSOLE_PASSWORD"), os.Getenv("GATEWAY_URL"))
 	if err != nil {
 		return err
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); c.Ingest(ctx) }()
+	go func() { defer close(done); c.Run(ctx) }()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })

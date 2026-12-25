@@ -138,7 +138,7 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 	var last *provider.Error
 	var retry, resting []*provider.Model
 	badRequests, live := 0, 0
-	hurry := true // be impatient while untried models remain, patient on the last round
+	hurry := len(plan) > 1 // be impatient while untried models remain, patient on the last round
 
 	try := func(m *provider.Model, done func(route.Result)) (*call, bool) {
 		start := time.Now()
