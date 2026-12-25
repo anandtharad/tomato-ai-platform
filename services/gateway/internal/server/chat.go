@@ -157,6 +157,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		plan = plan[:1]
 	}
+	trial := ""
+	if plan, trial = s.assign(key.Team, &req, plan, rec); rec.Experiment != "" {
+		w.Header().Set("X-Tomato-Experiment", rec.Experiment+":"+rec.Arm)
+	}
 	chaos := map[string]bool{}
 	if h := r.Header.Get("X-Tomato-Chaos"); s.Chaos && h != "" {
 		chaos = parseChaos(h)
@@ -184,7 +188,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	remember, hit, question := s.lookup(r.Context(), w, key.Team, policy, &req, rec)
+	remember, hit, question := s.lookup(r.Context(), w, key.Team, policy+trial, &req, rec)
 	if hit != nil {
 		tokens = hit.Usage.TotalTokens // counted for the team, though nothing is spent
 		sent := hit.Choices
@@ -289,6 +293,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		rec.Output = traceOutput(c, choices)
 		remember(c, choices)
+		s.shadow(key.Team, &req, plan, rec)
 	}()
 	if req.Stream {
 		if whole {
@@ -468,7 +473,7 @@ type replyMeta struct {
 
 func (s *Server) extra(rec *trace.Record) map[string]any {
 	return map[string]any{"request_id": rec.RequestID, "provider": rec.Provider, "policy": rec.Policy, "attempts": rec.Attempts,
-		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated, "prompt": rec.Prompt, "latency_ms": time.Since(rec.Time).Milliseconds(),
+		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated, "prompt": rec.Prompt, "experiment": rec.Experiment, "arm": rec.Arm, "latency_ms": time.Since(rec.Time).Milliseconds(),
 		"guardrails": map[string]any{"pii_redacted": rec.PII, "schema_repaired": rec.SchemaRepaired}, "cache": map[string]any{"result": rec.Cache, "score": rec.CacheScore, "saved_inr": inr(rec.SavedMicroINR)}}
 }
 

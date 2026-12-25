@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,13 +33,17 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /dashboard/api/overview", c.overview)
 	mux.HandleFunc("GET /dashboard/api/traces", c.traces)
 	mux.HandleFunc("GET /dashboard/api/traces/{id}", c.trace)
+	mux.HandleFunc("POST /dashboard/mcp", c.mcp)
 	c.admin(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
-		_, pass, _ := r.BasicAuth()
+		_, pass, basic := r.BasicAuth()
+		if !basic { // how MCP clients send it
+			pass, _ = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		}
 		if subtle.ConstantTimeCompare([]byte(pass), []byte(c.Password)) != 1 {
 			time.Sleep(300 * time.Millisecond) // slows guessing
 			h.Set("WWW-Authenticate", `Basic realm="Tomato dashboard"`)
@@ -153,27 +159,34 @@ func (c *Console) queue(ctx context.Context) map[string]any {
 }
 
 const summary = `request_id, ts, team, conversation_id, policy, requested_model, provider, model, status, error_type, stream, tools, partial, schema_repaired,
- prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt, cache, cache_score::float8 AS cache_score, cache_question, (saved_micro / 1e6)::float8 AS saved`
+ prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt, cache, cache_score::float8 AS cache_score, cache_question, (saved_micro / 1e6)::float8 AS saved, experiment, arm`
 
 func (c *Console) traces(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	rows, err := c.rows(r.Context(), `SELECT `+summary+` FROM traces WHERE ($1 = '' OR team = $1) AND ($2 = '' OR provider = $2)
-		AND ($3 = '' OR conversation_id = $3) AND ($4 = '' OR request_id = $4 OR conversation_id = $4 OR team = $4)
-		AND CASE $5 WHEN 'failed' THEN status >= 500 OR partial WHEN 'refused' THEN status BETWEEN 400 AND 498 WHEN 'fallback' THEN fallbacks > 0
-			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar','shared') WHEN 'repaired' THEN schema_repaired ELSE true END
-		ORDER BY ts DESC LIMIT 100`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"))
+	rows, err := c.findTraces(r.Context(), r.URL.Query(), 100)
 	reply(w, rows, err)
 }
 
+func (c *Console) findTraces(ctx context.Context, q url.Values, limit int) ([]map[string]any, error) {
+	return c.rows(ctx, `SELECT `+summary+` FROM traces WHERE ($1 = '' OR team = $1) AND ($2 = '' OR provider = $2)
+		AND ($3 = '' OR conversation_id = $3) AND ($4 = '' OR request_id = $4 OR conversation_id = $4 OR team = $4)
+		AND CASE $5 WHEN 'failed' THEN status >= 500 OR partial WHEN 'refused' THEN status BETWEEN 400 AND 498 WHEN 'fallback' THEN fallbacks > 0
+			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar','shared') WHEN 'repaired' THEN schema_repaired ELSE true END
+		ORDER BY ts DESC LIMIT $6`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"), limit)
+}
+
 func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
-	rows, err := c.rows(r.Context(), `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output,
-		extract(epoch FROM stored_at - ts)::float8 AS stored_after FROM traces WHERE request_id = $1`, r.PathValue("id"))
-	if err == nil && len(rows) == 0 {
-		err = pgx.ErrNoRows
-	}
+	t, err := c.oneTrace(r.Context(), r.PathValue("id"))
+	reply(w, t, err)
+}
+
+func (c *Console) oneTrace(ctx context.Context, id string) (map[string]any, error) {
+	rows, err := c.rows(ctx, `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output,
+		extract(epoch FROM stored_at - ts)::float8 AS stored_after FROM traces WHERE request_id = $1`, id)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
-	reply(w, rows[0], nil)
+	if len(rows) == 0 {
+		return nil, pgx.ErrNoRows
+	}
+	return rows[0], nil
 }

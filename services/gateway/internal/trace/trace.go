@@ -63,6 +63,8 @@ type Record struct {
 	CacheScore       float64        `json:"cache_score,omitempty"`
 	CacheQuestion    string         `json:"cache_question,omitempty"` // the earlier question, when worded differently
 	SavedMicroINR    int64          `json:"saved_micro_inr,omitempty"`
+	Experiment       string         `json:"experiment,omitempty"`
+	Arm              string         `json:"arm,omitempty"` // a (as usual), b (the model on trial) or shadow
 	Input            string         `json:"input,omitempty"`
 	Output           string         `json:"output,omitempty"`
 }

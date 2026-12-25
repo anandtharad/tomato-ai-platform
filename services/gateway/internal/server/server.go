@@ -39,6 +39,7 @@ type Config struct {
 	TTFTTimeout  time.Duration
 	IdleTimeout  time.Duration
 	TotalTimeout time.Duration
+	ShadowMicro  int64 // what shadow traffic may spend in a month
 }
 
 type Server struct {
@@ -57,6 +58,7 @@ type Server struct {
 	settles  sync.WaitGroup
 	topics   sync.Map
 	flights  flights
+	shadows  chan struct{} // how many shadow calls may run at once
 	reg      *prometheus.Registry
 	requests *prometheus.CounterVec
 	overhead prometheus.Histogram
@@ -69,6 +71,7 @@ type Server struct {
 func New(s *Server) *Server {
 	s.slots = make(chan struct{}, s.MaxInflight)
 	s.retrying = make(chan struct{}, max(1, s.MaxInflight/10))
+	s.shadows = make(chan struct{}, maxShadows)
 	s.reg = prometheus.NewRegistry()
 	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_requests_total"}, []string{"provider", "model", "status"})
 	s.attempts = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_provider_attempts_total"}, []string{"provider", "outcome"})
@@ -93,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/usage", s.usage)
+	mux.HandleFunc("POST /v1/feedback", s.feedback)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /readyz", s.ready)
 	if s.EvalHooks {

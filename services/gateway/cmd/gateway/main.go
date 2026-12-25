@@ -93,6 +93,7 @@ func run() error {
 			FXInrPerUSD: number("INR_PER_USD", 92.95), EvalHooks: os.Getenv("EVAL_HOOKS_ENABLED") == "true",
 			Chaos: env("CHAOS_ENABLED", "true") == "true", MaxInflight: int(number("MAX_INFLIGHT", 2000)),
 			TTFTTimeout: ms("TTFT_TIMEOUT_MS", 8000), IdleTimeout: ms("IDLE_TIMEOUT_MS", 20000), TotalTimeout: ms("TOTAL_TIMEOUT_MS", 120000),
+			ShadowMicro: int64(number("SHADOW_BUDGET_INR", 100) * 1e6),
 		},
 		Store: st, Limits: &limits.Limiter{Redis: rdb, GlobalCap: globalCap, Now: time.Now},
 		Router: route.New(catalog, time.Now), Client: provider.NewClient(), Recorder: recorder,

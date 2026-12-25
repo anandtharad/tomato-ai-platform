@@ -45,6 +45,25 @@ CREATE OR REPLACE TRIGGER teams_bump AFTER INSERT OR UPDATE OR DELETE ON teams
 CREATE OR REPLACE TRIGGER api_keys_bump AFTER INSERT OR UPDATE OR DELETE ON api_keys
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
 
+-- Try a model on real traffic. shadow: it also answers, and only we see the
+-- reply. ab: a share of callers get its reply instead of the usual one.
+CREATE TABLE IF NOT EXISTS experiments (
+  name       text PRIMARY KEY,
+  kind       text NOT NULL CHECK (kind IN ('shadow','ab')),
+  team_id    uuid REFERENCES teams(id) ON DELETE CASCADE,  -- null for every team
+  model      text NOT NULL,
+  percent    integer NOT NULL CHECK (percent BETWEEN 1 AND 100),
+  started_at timestamptz NOT NULL DEFAULT now(),
+  stopped_at timestamptz
+);
+CREATE OR REPLACE TRIGGER experiments_bump AFTER INSERT OR UPDATE OR DELETE ON experiments
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
+CREATE TABLE IF NOT EXISTS feedback (
+  request_id text PRIMARY KEY,
+  team_id    text NOT NULL,
+  score      real NOT NULL CHECK (score BETWEEN 0 AND 1),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS prompt_versions (
   slug       text NOT NULL,
   version    integer NOT NULL,

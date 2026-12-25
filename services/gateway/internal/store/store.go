@@ -49,8 +49,15 @@ type Key struct {
 	hash []byte
 }
 
+// Experiment tries a model on live traffic; see the experiments table.
+type Experiment struct {
+	Name, Kind, TeamID, Model string
+	Percent                   int
+}
+
 type Snapshot struct {
 	Version int64
+	trials  []Experiment
 	keys    map[string]*Key
 	prompts map[string]*prompt.Prompt
 }
@@ -128,6 +135,13 @@ func (s *Store) reloadLocked(ctx context.Context) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		rows, err = tx.Query(ctx, "SELECT name, kind, coalesce(team_id::text, ''), model, percent FROM experiments WHERE stopped_at IS NULL ORDER BY name")
+		if err != nil {
+			return err
+		}
+		if next.trials, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Experiment]); err != nil {
+			return err
+		}
 		if err := loadPrompts(ctx, tx, next.prompts); err != nil {
 			return err
 		}
@@ -170,6 +184,27 @@ func loadPrompts(ctx context.Context, tx pgx.Tx, into map[string]*prompt.Prompt)
 		into[slug].Labels[label] = n
 	}
 	return rows.Err()
+}
+
+// Experiment returns the running experiment of a kind for a team. One made for
+// the team wins over one for every team.
+func (s *Store) Experiment(kind, team string) *Experiment {
+	var found *Experiment
+	trials := s.snap.Load().trials
+	for i, e := range trials {
+		if e.Kind == kind && (e.TeamID == team || e.TeamID == "" && found == nil) {
+			found = &trials[i]
+		}
+	}
+	return found
+}
+
+// Feedback records how good a reply was, from 0 to 1. A second score replaces the
+// first, but only from the same team.
+func (s *Store) Feedback(ctx context.Context, team, request string, score float64) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO feedback (request_id, team_id, score) VALUES ($1, $2, $3)
+		ON CONFLICT (request_id) DO UPDATE SET score = $3, created_at = now() WHERE feedback.team_id = $2`, request, team, score)
+	return err
 }
 
 // Prompt finds a version by number, or by label when n is 0. If it is missing,
