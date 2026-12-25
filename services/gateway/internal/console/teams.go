@@ -95,7 +95,7 @@ func (c *Console) listTeams(ctx context.Context, r *http.Request) (any, error) {
 	// Test teams come and go by the hundred, so the busiest and newest are enough.
 	rows, err := c.rows(ctx, `SELECT `+teamColumns+`, (SELECT count(*)::int FROM api_keys k WHERE k.team_id = t.id AND k.disabled_at IS NULL) AS keys, coalesce(u.n, 0) AS requests
 		FROM teams t LEFT JOIN (SELECT team_id, count(*)::int AS n FROM traces WHERE ts > now() - interval '24 hours' GROUP BY 1) u ON u.team_id = t.id::text
-		WHERE strpos(t.slug, lower($1)) > 0 ORDER BY t.slug LIKE 'eval-%', coalesce(u.n, 0) DESC, t.created_at DESC LIMIT 60`, strings.TrimSpace(r.URL.Query().Get("q")))
+		WHERE strpos(t.slug, lower($1)) > 0 AND ($2 = '' OR t.id::text = $2) ORDER BY t.slug LIKE 'eval-%', coalesce(u.n, 0) DESC, t.created_at DESC LIMIT 60`, strings.TrimSpace(r.URL.Query().Get("q")), who(ctx).TeamID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +114,9 @@ func (c *Console) addSpend(ctx context.Context, t map[string]any) {
 
 func (c *Console) getTeam(ctx context.Context, r *http.Request) (any, error) {
 	id := r.PathValue("id")
+	if mine := who(ctx).TeamID; mine != "" && id != mine {
+		return nil, problem("There is no such team.")
+	}
 	rows, err := c.rows(ctx, "SELECT "+teamColumns+" FROM teams t WHERE t.id::text = $1", id)
 	if err != nil {
 		return nil, err
@@ -127,7 +130,7 @@ func (c *Console) getTeam(ctx context.Context, r *http.Request) (any, error) {
 		FROM api_keys k WHERE team_id::text = $1 ORDER BY disabled_at IS NOT NULL, created_at DESC`, id); err != nil {
 		return nil, err
 	}
-	t["changes"], err = c.rows(ctx, "SELECT change, changed_at FROM team_changes WHERE team_id::text = $1 ORDER BY id DESC LIMIT 30", id)
+	t["changes"], err = c.rows(ctx, "SELECT change, changed_at, who FROM team_changes WHERE team_id::text = $1 ORDER BY id DESC LIMIT 30", id)
 	return t, err
 }
 
@@ -157,7 +160,7 @@ func (c *Console) createTeam(ctx context.Context, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, taken(err)
 	}
-	_, err = c.Pool.Exec(ctx, "INSERT INTO team_changes (team_id, change) VALUES ($1, 'Team created')", t.ID)
+	_, err = c.Pool.Exec(ctx, "INSERT INTO team_changes (team_id, change, who) VALUES ($1, 'Team created', $2)", t.ID, who(ctx).Name)
 	return map[string]string{"id": t.ID, "api_key": tok}, err
 }
 
@@ -257,7 +260,7 @@ func (c *Console) onTeam(ctx context.Context, r *http.Request, f func(tx pgx.Tx,
 		if err != nil || what == "" {
 			return err
 		}
-		_, err = tx.Exec(ctx, "INSERT INTO team_changes (team_id, change) VALUES ($1, $2)", id, what)
+		_, err = tx.Exec(ctx, "INSERT INTO team_changes (team_id, change, who) VALUES ($1, $2, $3)", id, what, who(ctx).Name)
 		return err
 	})
 }

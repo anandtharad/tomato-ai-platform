@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -25,7 +24,7 @@ import (
 //go:embed web
 var web embed.FS
 
-// Handler serves the dashboard under /dashboard/, behind a password.
+// Handler serves the dashboard under /dashboard/, behind the sign-in in auth.go.
 func (c *Console) Handler() http.Handler {
 	files, _ := fs.Sub(web, "web")
 	mux := http.NewServeMux()
@@ -34,24 +33,16 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /dashboard/api/traces", c.traces)
 	mux.HandleFunc("GET /dashboard/api/traces/{id}", c.trace)
 	mux.HandleFunc("POST /dashboard/mcp", c.mcp)
-	c.admin(mux)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Cache-Control", "no-store")
-		_, pass, basic := r.BasicAuth()
-		if !basic { // how MCP clients send it
-			pass, _ = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		}
-		if subtle.ConstantTimeCompare([]byte(pass), []byte(c.Password)) != 1 {
-			time.Sleep(300 * time.Millisecond) // slows guessing
-			h.Set("WWW-Authenticate", `Basic realm="Tomato dashboard"`)
-			http.Error(w, "Password required. Any username works.", http.StatusUnauthorized)
+	mux.HandleFunc("GET /dashboard/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Accept"), "text/html") { // a person opened the address
+			http.Redirect(w, r, "/dashboard/#mcp", http.StatusSeeOther)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		w.Header().Set("Allow", http.MethodPost) // as the protocol asks of a server that sends no events
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	})
+	c.admin(mux)
+	return c.guard(mux)
 }
 
 func reply(w http.ResponseWriter, v any, err error) {
@@ -94,7 +85,8 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 	step := hours * 60 // seconds: always 60 buckets
 	end := time.Now().Unix()/int64(step)*int64(step) + int64(step)
 	start := time.Unix(end-int64(hours)*3600, 0)
-	out, err := c.summary(ctx, start, step, res)
+	me := who(ctx)
+	out, err := c.summary(ctx, start, step, res, me.Team)
 	if err != nil {
 		reply(w, nil, err)
 		return
@@ -124,9 +116,21 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if me.Role == "team" { // totals per model are for the whole platform, so read this team's own
+		if out["models"], err = c.teamModels(ctx, me.TeamID, start); err != nil {
+			reply(w, nil, err)
+			return
+		}
+	}
 	out["health"] = c.health(ctx)
 	out["queue"] = c.queue(ctx)
 	reply(w, out, nil)
+}
+
+func (c *Console) teamModels(ctx context.Context, team string, start time.Time) ([]map[string]any, error) {
+	return c.rows(ctx, `SELECT provider, model, count(*)::int AS requests, (sum(cost_micro) / 1e6)::float8 AS spend,
+		percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE status = 200) AS p95, percentile_cont(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE status = 200) AS ttft
+		FROM traces WHERE team_id = $1 AND ts >= $2 AND provider NOT IN ('', 'cache') GROUP BY 1, 2 ORDER BY requests DESC`, team, start)
 }
 
 // health merges what each gateway last reported about its breakers.
@@ -175,7 +179,7 @@ func (c *Console) findTraces(ctx context.Context, q url.Values, limit int) ([]ma
 		AND ($3 = '' OR conversation_id = $3) AND ($4 = '' OR request_id = $4 OR conversation_id = $4 OR team = $4)
 		AND CASE $5 WHEN 'failed' THEN status >= 500 OR partial WHEN 'refused' THEN status BETWEEN 400 AND 498 WHEN 'fallback' THEN fallbacks > 0
 			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar','shared') WHEN 'repaired' THEN schema_repaired ELSE true END
-		ORDER BY ts DESC LIMIT $6`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"), limit)
+		AND ($7 = '' OR team_id = $7) ORDER BY ts DESC LIMIT $6`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"), limit, who(ctx).TeamID)
 }
 
 // lastQuestion is what the user last said, cut short for a list.
@@ -204,7 +208,7 @@ func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
 
 func (c *Console) oneTrace(ctx context.Context, id string) (map[string]any, error) {
 	rows, err := c.rows(ctx, `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output,
-		extract(epoch FROM stored_at - ts)::float8 AS stored_after FROM traces WHERE request_id = $1`, id)
+		extract(epoch FROM stored_at - ts)::float8 AS stored_after FROM traces WHERE request_id = $1 AND ($2 = '' OR team_id = $2)`, id, who(ctx).TeamID)
 	if err != nil {
 		return nil, err
 	}

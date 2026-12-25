@@ -2,6 +2,8 @@
 import asyncio
 import json
 import time
+import urllib.error
+import urllib.request
 
 import httpx2
 import pytest
@@ -86,3 +88,12 @@ def test_locked():
     assert raw(hello, password="wrong")[0] == 401 and raw(hello)[0] == 200
     assert raw(hello, **{"Sec-Fetch-Site": "cross-site"})[0] == 403
     assert raw(b"nonsense")[0] == 400 and http("GET", "/dashboard/mcp", headers={"Authorization": f"Bearer {PASSWORD}"})[0] in (404, 405)
+
+
+def test_a_browser_is_led_to_the_page():
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.build_opener(Stay).open(urllib.request.Request(BASE + "/dashboard/mcp", headers={"Accept": "text/html"}))
+    assert e.value.code == 303 and e.value.headers["Location"] == "/dashboard/#mcp"

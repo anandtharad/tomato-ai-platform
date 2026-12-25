@@ -1,11 +1,14 @@
+import hashlib
+import hmac
 import json
 import os
 import secrets
 import time
+from urllib.parse import parse_qs
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
@@ -38,13 +41,34 @@ def api_key():
 
 shop = Shop()
 client = OpenAI(api_key=api_key(), base_url=GATEWAY + "/v1", max_retries=1, timeout=90)
-basic = HTTPBasic()
+basic = HTTPBasic(auto_error=False)
+SESSION = 12 * 3600
+COOKIE = "agent_session"
+wrong = {}  # address -> times of recent wrong passwords
 
 
-def allowed(c: HTTPBasicCredentials = Depends(basic)):
-    if not secrets.compare_digest(c.password.encode(), PASSWORD.encode()):
+def right(password):
+    return secrets.compare_digest(password.encode(), PASSWORD.encode())
+
+
+def sign(until):
+    return hmac.new(PASSWORD.encode(), f"session:{until}".encode(), hashlib.sha256).hexdigest()
+
+
+def signed_in(request, c):
+    """A password sent by a script, or the cookie the sign-in page sets."""
+    if c:
+        if right(c.password):
+            return True
         time.sleep(0.3)
-        raise HTTPException(401, "Password required", {"WWW-Authenticate": 'Basic realm="Refund agent"'})
+        return False
+    until, _, mark = request.cookies.get(COOKIE, "").partition(".")
+    return until.isdigit() and int(until) > time.time() and hmac.compare_digest(mark.encode(), sign(until).encode())
+
+
+def allowed(request: Request, c: HTTPBasicCredentials | None = Depends(basic)):
+    if not signed_in(request, c):
+        raise HTTPException(401, "Password required")
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -55,7 +79,7 @@ async def headers(request: Request, call_next):
     if request.method != "GET" and request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
         return StreamingResponse(iter(()), 403)
     r = await call_next(request)
-    r.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
+    r.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
     r.headers["X-Content-Type-Options"] = "nosniff"
     return r
 
@@ -65,9 +89,40 @@ def healthz():
     return {"status": "ok"}
 
 
-@app.get("/", dependencies=[Depends(allowed)])
-def index():
-    return FileResponse("web/index.html")
+def login_page(status, note=""):
+    page = open("web/login.html", encoding="utf-8").read().replace("<!--wrong-->", f'<p class="wrong" role="alert">{note}</p>' if note else "")
+    return HTMLResponse(page, status)
+
+
+@app.get("/")
+def index(request: Request, c: HTTPBasicCredentials | None = Depends(basic)):
+    return FileResponse("web/index.html") if signed_in(request, c) else login_page(401)
+
+
+@app.post("/login")
+async def login(request: Request):
+    form = parse_qs((await request.body())[:4096].decode(errors="replace"))
+    who = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[-1].strip()
+    recent = [t for t in wrong.get(who, []) if t > time.time() - 900]
+    if len(recent) >= 8:
+        return login_page(429, "Too many wrong passwords. Try again in 15 minutes.")
+    if not right(form.get("password", [""])[0]):
+        if len(wrong) > 10_000:
+            wrong.clear()
+        wrong[who] = recent + [time.time()]
+        return login_page(401, "That password is not right.")
+    wrong.pop(who, None)
+    until = str(int(time.time()) + SESSION)
+    r = RedirectResponse("./", 303)
+    r.set_cookie(COOKIE, f"{until}.{sign(until)}", max_age=SESSION, httponly=True, samesite="strict", secure=request.headers.get("x-forwarded-proto") == "https")
+    return r
+
+
+@app.post("/logout")
+def logout():
+    r = RedirectResponse("./", 303)
+    r.delete_cookie(COOKIE)
+    return r
 
 
 @app.get("/api/orders", dependencies=[Depends(allowed)])

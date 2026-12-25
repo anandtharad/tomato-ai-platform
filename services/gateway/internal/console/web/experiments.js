@@ -9,7 +9,7 @@ async function experiments() {
   const [rows, over] = await Promise.all([get("experiments"), get("overview?hours=1")]), t = el("table");
   table(t, [["Experiment"], ["Kind"], ["Model on trial"], ["Where"], ["Share", 1], ["State"], ["Tried", 1]], rows.map((e) => el("tr", {}, el("td", {}, el("a", { href: "#experiment-" + e.name }, e.name)), el("td", {}, KIND[e.kind]), el("td", {}, e.model),
     el("td", {}, where(e)), num(e.percent + "%"), el("td", {}, running(e)), num(count(e.tried)))), "No experiments yet.");
-  $("experiments").replaceChildren(head("Experiments", "Try a model on real traffic before relying on it.", act("New experiment", () => newExperiment(over), "main")), el("div", { class: "scroll" }, t));
+  $("experiments").replaceChildren(head("Experiments", "Try a model on real traffic before relying on it.", only("experiments", () => act("New experiment", () => newExperiment(over), "main"))), el("div", { class: "scroll" }, t));
 }
 function newExperiment(over) {
   const models = [...new Set((over.health || []).flatMap((g) => g.models.map((m) => m.model)))].sort();
@@ -35,7 +35,7 @@ async function experimentPage(id) {
     el("div", {}, el("a", { class: "muted", href: "#trace-" + p.request_id }, `${p.model}, ${ms(p.latency_ms)}, ${rupees(p.cost)}`), el("pre", {}, p.output || "–")),
     el("div", {}, el("a", { class: "muted", href: "#trace-" + p.shadow_id }, `${e.model}, ${ms(p.shadow_ms)}, ${rupees(p.shadow_cost)}`), el("pre", {}, p.shadow_output || "No reply"))));
   $("experiment").replaceChildren(...[el("a", { href: "#experiments", class: "back" }, "← All experiments"),
-    el("section", {}, head(e.name, `${KIND[e.kind]}: ${e.model} on ${e.percent}% of requests from ${e.team || "every team"}. Started ${day(e.started_at)}${e.stopped_at ? `, stopped ${day(e.stopped_at)}` : ""}.`, running(e), e.stopped_at ? null : act("Stop", async () => { await get(`experiments/${id}/stop`, { body: {} }); await refresh(); })),
+    el("section", {}, head(e.name, `${KIND[e.kind]}: ${e.model} on ${e.percent}% of requests from ${e.team || "every team"}. Started ${day(e.started_at)}${e.stopped_at ? `, stopped ${day(e.stopped_at)}` : ""}.`, running(e), e.stopped_at || !can("experiments") ? null : act("Stop", async () => { await get(`experiments/${id}/stop`, { body: {} }); await refresh(); })),
       el("div", { class: "scroll" }, t), quality, e.comparable ? el("p", {}, `${count(e.same)} of the latest ${count(e.comparable)} replies were identical. Differently worded replies can be just as good, so read some below.`) : null),
     pairs.length ? el("section", {}, el("h2", {}, "Side by side"), pairs) : null].filter(Boolean));
 }

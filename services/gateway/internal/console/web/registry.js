@@ -19,7 +19,7 @@ async function prompts() {
     const slug = el("input", { placeholder: "e.g. menu_writer" });
     openForm("New prompt", "The first version goes live straight away.", el("label", { class: "stack" }, el("span", {}, "Name"), slug), editor(null, (v) => save(slug.value.trim(), v)));
   };
-  $("prompts").replaceChildren(head("Prompts", "Teams ask for a prompt by name and get whichever version is live. A new version goes live at once, with nothing to deploy.", act("New prompt", make, "main")), el("div", { class: "scroll" }, t));
+  $("prompts").replaceChildren(head("Prompts", "Teams ask for a prompt by name and get whichever version is live. A new version goes live at once, with nothing to deploy.", only("prompts", () => act("New prompt", make, "main"))), el("div", { class: "scroll" }, t));
 }
 async function save(slug, v) {
   if (!slug) throw new Error("Give the prompt a name.");
@@ -68,7 +68,7 @@ async function promptPage(slug) {
     const prev = p.versions[i + 1];
     const tag = v.version === live ? el("span", { class: "state" }, "Live") : el("span", { class: "muted" }, v.version > live ? "Not live" : "Replaced");
     const why = el("input", { "aria-label": "Reason", placeholder: "Reason", size: "30" });
-    const go = v.version === live ? null : v.version < live
+    const go = v.version === live || !can("prompts") ? null : v.version < live
       ? el("div", { class: "row" }, why, act("Roll back to version " + v.version, async () => { await get(`prompts/${slug}/labels/production`, { body: { version: v.version, reason: why.value } }); await refresh(); }))
       : el("div", { class: "row" }, el("a", { class: "act", href: `#evals`, onclick: () => (draft = { slug, versions: [live, v.version] }) }, `Test against version ${live}`), why,
         act("Go live without a test", async () => { await get(`prompts/${slug}/labels/production`, { body: { version: v.version, reason: why.value, force: true } }); await refresh(); }));
@@ -76,10 +76,10 @@ async function promptPage(slug) {
       prev ? diff(flat(prev), flat(v)) : el("pre", { class: "diff" }, el("span", {}, flat(v))), prev ? el("p", { class: "sub" }, `Compared with version ${prev.version}`) : null, go);
   });
   const moves = el("table");
-  table(moves, [["When"], ["Change"], ["Reason"], ["Evidence"]], p.moves.map((m) => el("tr", {}, el("td", {}, day(m.moved_at)), el("td", {}, `${m.label === "production" ? "Live" : m.label}: ${m.from_version ? `version ${m.from_version} → ` : ""}version ${m.to_version}`),
+  table(moves, [["When"], ["Who"], ["Change"], ["Reason"], ["Evidence"]], p.moves.map((m) => el("tr", {}, el("td", {}, day(m.moved_at)), el("td", {}, m.who || "–"), el("td", {}, `${m.label === "production" ? "Live" : m.label}: ${m.from_version ? `version ${m.from_version} → ` : ""}version ${m.to_version}`),
     el("td", { class: "wrap" }, m.reason), el("td", {}, m.run_id ? el("a", { href: "#run-" + m.run_id }, "Eval") : m.forced ? "None, by choice" : "–"))), "No changes yet.");
   $("prompt").replaceChildren(el("a", { href: "#prompts", class: "back" }, "← All prompts"),
-    head(slug, live ? `Version ${live} is live.` : "No version is live.", act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main")), ...versions,
+    head(slug, live ? `Version ${live} is live.` : "No version is live.", only("prompts", () => act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main"))), ...versions,
     el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)));
 }
 
@@ -92,8 +92,8 @@ async function evals() {
   const t = el("table");
   table(t, [["Started"], ["Prompt"], ["Versions"], ["Models"], ["State"], ["Accuracy change"]], runs.map((r) => el("tr", {}, el("td", {}, el("a", { href: "#run-" + r.id }, day(r.created_at))), el("td", {}, r.slug), el("td", {}, r.versions.join(" vs ")),
     el("td", { class: "wrap" }, r.models.join(", ")), el("td", {}, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1], r.status === "running" ? ` ${r.answered} of ${r.calls}` : "")), el("td", {}, verdict(r)))), "No evals yet.");
-  $("evals").replaceChildren(head("Evals", "Run the same test cases through different prompt versions and models, and see which gives more right answers, faster or for less.", act("New eval", () => newEval(list, sets, over), "main")), el("div", { class: "scroll" }, t));
-  if (draft && !sheet) newEval(list, sets, over);
+  $("evals").replaceChildren(head("Evals", "Run the same test cases through different prompt versions and models, and see which gives more right answers, faster or for less.", only("runs", () => act("New eval", () => newEval(list, sets, over), "main"))), el("div", { class: "scroll" }, t));
+  if (draft && !sheet && can("runs")) newEval(list, sets, over);
 }
 function newEval(list, sets, over) {
   const slug = el("select", {}, list.map((p) => el("option", { value: p.slug }, p.slug))), set = el("select", {}, sets.map((s) => el("option", { value: s.name }, `${s.name} (${s.size} items)`)));
@@ -127,7 +127,7 @@ async function runPage(id) {
   const r = await get("runs/" + encodeURIComponent(id)), total = r.items.length * r.versions.length * r.models.length, s = r.summary;
   if (r.status === "queued" || r.status === "running") watching = setTimeout(() => { if (location.hash === "#run-" + id) refresh(true); }, 2000);
   const parts = [el("a", { href: "#evals", class: "back" }, "← All evals"), el("div", {}, head(`${r.slug}, version ${r.versions.join(" vs ")}`, `${r.dataset}, ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
-    r.status === "queued" || r.status === "running" ? el("div", { class: "row" }, el("span", { class: "meter wide" }, el("span", { style: `width:${(100 * r.results.length) / total}%` })), act("Cancel", async () => { await get(`runs/${id}/cancel`, { body: {} }); await refresh(true); })) : null)];
+    r.status === "queued" || r.status === "running" ? el("div", { class: "row" }, el("span", { class: "meter wide" }, el("span", { style: `width:${(100 * r.results.length) / total}%` })), !can("runs") ? null : act("Cancel", async () => { await get(`runs/${id}/cancel`, { body: {} }); await refresh(true); })) : null)];
   if (s) {
     const best = Math.max(...s.cells.map((c) => c.accuracy)), t = el("table");
     table(t, [["Version"], ["Model"], ["Accuracy"], ["p50 time", 1], ["p95 time", 1], ["Cost per 1,000", 1], ["Cost per right answer", 1], ["No answer", 1]], s.cells.map((c) => el("tr", {}, el("td", {}, "Version " + c.version), el("td", {}, c.model),
@@ -139,7 +139,7 @@ async function runPage(id) {
         el("p", {}, `It fixed ${k.better} answers and broke ${k.worse}, out of ${k.pairs} compared. Accuracy changed by ${(100 * k.diff).toFixed(0)} points, with a 95% range of ${(100 * k.low).toFixed(0)} to ${(100 * k.high).toFixed(0)}. The chance it is really better is ${k.p_better >= 0.9995 ? "over 99.9%" : (100 * k.p_better).toFixed(1) + "%"}. It costs ${Math.abs(100 * k.cost_diff).toFixed(0)}% ${k.cost_diff >= 0 ? "more" : "less"}.`),
         live ? el("p", {}, el("span", { class: "state" }, `Version ${k.version} is live`)) : why ? el("p", {}, el("span", { class: "state warn" }, "Not ready to go live. "), why)
           : r.live !== k.against ? el("p", {}, `Passed, but version ${r.live} is live now, so this needs a new eval.`)
-          : el("div", { class: "row" }, el("span", { class: "state" }, "Passed"), act(`Make version ${k.version} live`, async () => { const t0 = performance.now(); await get(`prompts/${r.slug}/labels/production`, { body: { version: k.version, run_id: id } }); await refresh(true); $("fresh").textContent = `Live in ${Math.round(performance.now() - t0)} ms`; }, "main"))));
+          : el("div", { class: "row" }, el("span", { class: "state" }, "Passed"), !can("prompts") ? null : act(`Make version ${k.version} live`, async () => { const t0 = performance.now(); await get(`prompts/${r.slug}/labels/production`, { body: { version: k.version, run_id: id } }); await refresh(true); $("fresh").textContent = `Live in ${Math.round(performance.now() - t0)} ms`; }, "main"))));
     }
   }
   if (r.results.length) {

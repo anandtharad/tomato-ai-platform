@@ -88,3 +88,23 @@ CREATE TABLE IF NOT EXISTS eval_results (
   request_id text NOT NULL,
   PRIMARY KEY (run_id, item, version, model)
 );
+
+-- People who sign in to the dashboard; see auth.go.
+CREATE TABLE IF NOT EXISTS console_users (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  email       text NOT NULL UNIQUE,
+  name        text NOT NULL,
+  role        text NOT NULL CHECK (role IN ('admin','builder','viewer','team')),
+  team_id     uuid REFERENCES teams(id) ON DELETE CASCADE,
+  password    text NOT NULL,
+  must_change boolean NOT NULL DEFAULT true,
+  disabled_at timestamptz,
+  last_login  timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  CHECK ((role = 'team') = (team_id IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS console_sessions (
+  id         bytea PRIMARY KEY,  -- a hash, so a copy of this table signs nobody in
+  user_id    uuid REFERENCES console_users(id) ON DELETE CASCADE,  -- null for the platform password
+  expires_at timestamptz NOT NULL
+);

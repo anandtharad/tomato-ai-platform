@@ -216,6 +216,7 @@ func (c *Console) insert(ctx context.Context, recs []*trace.Record) error {
 
 func (c *Console) prune(ctx context.Context) {
 	for _, q := range []string{
+		"DELETE FROM console_sessions WHERE expires_at < now()",
 		"DELETE FROM feedback WHERE created_at < now() - interval '" + keepRows + "'",
 		"DELETE FROM rollups WHERE bucket < extract(epoch FROM now() - CASE WHEN res = 60 THEN interval '25 hours' ELSE interval '" + keepRows + "' END)",
 		"DELETE FROM traces WHERE ts < now() - interval '" + keepRows + "'",

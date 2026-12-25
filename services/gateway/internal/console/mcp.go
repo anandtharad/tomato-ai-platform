@@ -64,7 +64,7 @@ func (c *Console) tools() []tool {
 		{Name: "platform_health", Description: "The last hour: failures, response times, which models are failing and why, which are resting behind a circuit breaker, and whether traces are being stored.",
 			Input: schemaOf(map[string]any{}),
 			run: func(ctx context.Context, _ map[string]any) (any, error) {
-				out, err := c.summary(ctx, time.Now().Add(-time.Hour).Truncate(time.Minute), 3600, fine)
+				out, err := c.summary(ctx, time.Now().Add(-time.Hour).Truncate(time.Minute), 3600, fine, "")
 				if err != nil {
 					return nil, err
 				}
@@ -194,10 +194,6 @@ type rpc struct {
 }
 
 func (c *Console) mcp(w http.ResponseWriter, r *http.Request) {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		w.WriteHeader(http.StatusForbidden) // another website must not use the browser's saved password
-		return
-	}
 	var in rpc
 	send := func(k string, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -207,12 +203,12 @@ func (c *Console) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, k: v})
 	}
-	refuse := func(code int, msg string) { send("error", map[string]any{"code": code, "message": msg}) }
+	deny := func(code int, msg string) { send("error", map[string]any{"code": code, "message": msg}) }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 		in.ID = nil
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		refuse(-32700, "The request is not a single JSON-RPC message.")
+		deny(-32700, "The request is not a single JSON-RPC message.")
 		return
 	}
 	if in.ID == nil { // a notification wants no answer
@@ -235,17 +231,17 @@ func (c *Console) mcp(w http.ResponseWriter, r *http.Request) {
 		tools := c.tools()
 		i := slices.IndexFunc(tools, func(t tool) bool { return t.Name == in.Params.Name })
 		if i < 0 {
-			refuse(-32602, "There is no tool called "+in.Params.Name+".")
+			deny(-32602, "There is no tool called "+in.Params.Name+".")
 			return
 		}
 		props, _ := tools[i].Input["properties"].(map[string]any)
 		for k, v := range in.Params.Arguments {
 			if _, known := props[k]; !known {
-				refuse(-32602, fmt.Sprintf("%s has no argument called %s.", in.Params.Name, k))
+				deny(-32602, fmt.Sprintf("%s has no argument called %s.", in.Params.Name, k))
 				return
 			}
 			if _, ok := v.(string); !ok && v != nil {
-				refuse(-32602, k+" must be text.")
+				deny(-32602, k+" must be text.")
 				return
 			}
 		}
@@ -269,6 +265,6 @@ func (c *Console) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		send("result", map[string]any{"content": []any{map[string]string{"type": "text", "text": text}}, "isError": failed})
 	default:
-		refuse(-32601, "This server does not support "+in.Method+".")
+		deny(-32601, "This server does not support "+in.Method+".")
 	}
 }
