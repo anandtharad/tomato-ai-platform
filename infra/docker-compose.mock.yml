@@ -1,0 +1,14 @@
+# Local development and CI: every provider is played by mockllm. Never deploy this.
+services:
+  gateway:
+    environment: {MOCK_LLM_URL: "http://mockllm:8090", EVAL_HOOKS_ENABLED: "true", TTFT_TIMEOUT_MS: "1500", IDLE_TIMEOUT_MS: "1500"}
+    depends_on:
+      mockllm: {condition: service_healthy}
+  mockllm:
+    build: {context: ../services/gateway, target: mockllm}
+    environment: {TOKEN_DELAY_MS: "${TOKEN_DELAY_MS:-2}"}
+    ports: ["127.0.0.1:${MOCK_PORT:-18090}:8090"]
+    healthcheck:
+      test: ["CMD", "/healthcheck", "http://localhost:8090/healthz"]
+      interval: 2s
+      retries: 20

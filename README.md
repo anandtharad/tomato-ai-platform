@@ -1,0 +1,69 @@
+# Tomato AI Platform
+
+One OpenAI-compatible endpoint in front of five LLM providers, with routing, fallback, circuit breaking, rate limits and ₹ budgets per team.
+
+**Status: the gateway works against simulated providers. It has not yet been run against a real one.** See [What is not built](#what-is-not-built).
+
+## Run it
+
+```bash
+make env          # writes infra/.env with fresh secrets
+make mock         # no API keys needed: every provider is simulated
+curl -XPOST localhost/api/eval/team -d '{"rpm":60,"budget_inr":100}'
+```
+
+Then point any OpenAI SDK at `http://localhost/v1` with the returned key and `model="auto"`.
+
+For real providers, add at least two keys to `infra/.env` and run `make up`. Set `SITE_ADDRESS` to a hostname that resolves to the machine and Caddy obtains a certificate.
+
+## What happens to a request
+
+1. **Authenticate** against an in-memory snapshot of teams and keys. Postgres can be down.
+2. **Blocked topics**: keyword match on user messages, 403 if it hits.
+3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
+4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers.
+5. **Call**: always streamed upstream, so a hung provider is noticed at the first token. Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
+6. **Reply**, then settle the exact cost and write a trace after the response is finished.
+
+| Situation | Behaviour |
+|---|---|
+| 429, 5xx, timeout, network, bad key at a provider | next provider |
+| Every model failed | two retries with jittered backoff, then 502 |
+| Provider dies mid-answer, non-streaming | falls back; the caller never notices |
+| Provider dies mid-answer, streaming | error event; half an answer cannot be taken back |
+| 400 from a provider | one more provider is tried, then the 400 is returned |
+| Postgres down | traffic continues; new teams cannot be created |
+| Redis down | 503: spending cannot be checked, so nothing is sent |
+
+**Circuit breaker**, one per model: opens at 50% failures over 20 requests in 10 s, or 5 failures in a row. Rests 5 s, doubling to 60 s. Then up to 3 live requests probe it and 2 successes close it. If every model is resting, requests are sent anyway.
+
+**Chaos**: `X-Tomato-Chaos: fail-provider=a,b` fails those providers for that request. No provider call is made and the breaker does not count it, so tests cannot reroute other teams.
+
+## API
+
+| | |
+|---|---|
+| `POST /v1/chat/completions` | OpenAI format, plus optional `"tomato": {"policy": "best"}` |
+| `GET /v1/models`, `GET /v1/usage` | models; this team's spend |
+| `POST /api/eval/team`, `GET /api/eval/providers` | grader hooks, only with `EVAL_HOOKS_ENABLED=true` |
+| `:9090/metrics` | Prometheus, private network only |
+
+`logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
+
+## Tests
+
+```bash
+make test lint                                                                    # TEST_REDIS_URL enables the budget tests
+BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py   # any deployment, uses the official SDK
+BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py
+```
+
+The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
+
+**Preliminary overhead**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. The semantic cache and guardrails will add to this.
+
+## What is not built
+
+PII redaction, JSON-schema validation and repair, semantic cache, prompt registry, evals, trace store and dashboard, control-plane API and admin UI, refund agent. Prompts and answers are not logged anywhere until redaction exists.
+
+Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

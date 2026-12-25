@@ -1,0 +1,42 @@
+{
+  "_comment": "Prices are USD per 1M tokens, read from each provider's official pricing page on 2026-12-25. quality and ttft_ms are starting priors, not measurements.",
+  "providers": [
+    {
+      "name": "openai", "protocol": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY",
+      "max_tokens_field": "max_completion_tokens", "parallel_tools": true, "multi_choice": true,
+      "models": [
+        {"id": "gpt-6-luna", "in": 0.10, "out": 0.50, "cached": 0.01, "cache_write": 0.125, "long_over": 272000, "long_in_x": 2, "long_out_x": 1.5, "quality": 72, "ttft_ms": 600, "vision": true, "drop_sampling": true, "extra": {"reasoning_effort": "none"}},
+        {"id": "gpt-6.1-terra", "in": 1.00, "out": 5.00, "cached": 0.05, "cache_write": 1.25, "long_over": 272000, "long_in_x": 2, "long_out_x": 1.5, "quality": 85, "ttft_ms": 800, "vision": true, "drop_sampling": true, "extra": {"reasoning_effort": "none"}}
+      ]
+    },
+    {
+      "name": "anthropic", "protocol": "anthropic", "base_url": "https://api.anthropic.com/v1", "key_env": "ANTHROPIC_API_KEY",
+      "models": [
+        {"id": "claude-haiku-5-5", "in": 0.10, "out": 0.50, "cached": 0.01, "cache_write": 0.125, "long_over": 100000, "long_in_x": 5, "long_out_x": 5, "quality": 74, "ttft_ms": 600, "vision": true, "extra": {"thinking": {"type": "disabled"}}},
+        {"id": "claude-sonnet-5-6", "in": 2.00, "out": 10.00, "cached": 0.10, "cache_write": 2.50, "quality": 92, "ttft_ms": 1500, "vision": true, "no_forced_tool": true, "reasoning_headroom": 4000, "extra": {"output_config": {"effort": "low"}}}
+      ]
+    },
+    {
+      "name": "google", "protocol": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "key_env": "GOOGLE_API_KEY",
+      "max_tokens_field": "max_tokens", "thought_signatures": true,
+      "models": [
+        {"id": "gemini-helium", "in": 1.50, "out": 7.50, "cached": 0.075, "quality": 88, "ttft_ms": 900, "vision": true, "drop_sampling": true, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "minimal"}}
+      ]
+    },
+    {
+      "name": "groq", "protocol": "openai", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
+      "max_tokens_field": "max_completion_tokens", "parallel_tools": true, "seed": true, "schema_no_stream": true, "schema_no_tools": true,
+      "models": [
+        {"id": "openai/gpt-oss-20b", "in": 0.17, "out": 0.36, "cached": 0.085, "quality": 60, "ttft_ms": 250, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "low", "include_reasoning": false}},
+        {"id": "openai/gpt-oss-120b", "in": 0.33, "out": 0.71, "cached": 0.165, "quality": 76, "ttft_ms": 300, "reasoning_headroom": 1000, "extra": {"reasoning_effort": "low", "include_reasoning": false}}
+      ]
+    },
+    {
+      "name": "together", "protocol": "openai", "base_url": "https://api.together.xyz/v1", "key_env": "TOGETHER_API_KEY",
+      "max_tokens_field": "max_tokens", "parallel_tools": true, "seed": true, "multi_choice": true,
+      "models": [
+        {"id": "MiniMaxAI/MiniMax-M3.1-Flash", "in": 0.15, "out": 0.60, "cached": 0.015, "quality": 68, "ttft_ms": 700, "extra": {"reasoning": {"enabled": false}}}
+      ]
+    }
+  ]
+}

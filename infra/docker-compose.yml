@@ -1,0 +1,61 @@
+name: tomato
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    volumes: ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    depends_on:
+      gateway: {condition: service_healthy}
+
+  gateway:
+    build: {context: ../services/gateway, target: gateway}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    deploy: {replicas: 2}
+    environment:
+      DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+      KEY_PEPPER: ${KEY_PEPPER:?set in .env}
+      EVAL_HOOKS_ENABLED: ${EVAL_HOOKS_ENABLED:-false}
+      CHAOS_ENABLED: ${CHAOS_ENABLED:-true}
+      GLOBAL_DAILY_CAP_INR: ${GLOBAL_DAILY_CAP_INR:-500}
+      INR_PER_USD: ${INR_PER_USD:-92.95}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "/healthcheck", "http://localhost:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment: {POSTGRES_USER: tomato, POSTGRES_DB: tomato, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -h 127.0.0.1"]
+      interval: 2s
+      retries: 30
+
+  # Holds money: nothing here may be evicted. The semantic cache gets its own instance.
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
+    volumes: ["redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+volumes: {caddy: {}, postgres: {}, redis: {}}

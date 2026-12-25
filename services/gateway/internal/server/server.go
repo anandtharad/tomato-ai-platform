@@ -1,0 +1,295 @@
+// Package server is the HTTP surface of the gateway.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"tomato/gateway/internal/limits"
+	"tomato/gateway/internal/llm"
+	"tomato/gateway/internal/provider"
+	"tomato/gateway/internal/route"
+	"tomato/gateway/internal/store"
+	"tomato/gateway/internal/trace"
+)
+
+type Config struct {
+	FXInrPerUSD  float64
+	EvalHooks    bool
+	Chaos        bool
+	MaxInflight  int
+	TTFTTimeout  time.Duration
+	IdleTimeout  time.Duration
+	TotalTimeout time.Duration
+}
+
+type Server struct {
+	Config
+	Store    *store.Store
+	Limits   *limits.Limiter
+	Router   *route.Router
+	Client   *provider.Client
+	Recorder *trace.Recorder
+
+	slots    chan struct{}
+	retrying chan struct{} // retry budget: a tenth of capacity
+	settles  sync.WaitGroup
+	topics   sync.Map
+	reg      *prometheus.Registry
+	requests *prometheus.CounterVec
+	overhead prometheus.Histogram
+	attempts *prometheus.CounterVec
+	cost     *prometheus.CounterVec
+	guessed  prometheus.Counter
+}
+
+func New(s *Server) *Server {
+	s.slots = make(chan struct{}, s.MaxInflight)
+	s.retrying = make(chan struct{}, max(1, s.MaxInflight/10))
+	s.reg = prometheus.NewRegistry()
+	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_requests_total"}, []string{"provider", "model", "status"})
+	s.attempts = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_provider_attempts_total"}, []string{"provider", "outcome"})
+	s.cost = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_cost_inr_total"}, []string{"provider", "model"})
+	s.overhead = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "tomato_gateway_overhead_seconds",
+		Buckets: []float64{.0005, .001, .0025, .005, .01, .025, .05, .1, .25}})
+	s.guessed = prometheus.NewCounter(prometheus.CounterOpts{Name: "tomato_usage_estimated_total"})
+	s.reg.MustRegister(s.requests, s.attempts, s.cost, s.overhead, s.guessed,
+		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "tomato_traces_dropped_total"}, func() float64 { return float64(s.Recorder.Dropped.Load()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_inflight_requests"}, func() float64 { return float64(len(s.slots)) }))
+	for _, m := range s.Router.Catalog.Models {
+		b := s.Router.Breaker(m)
+		s.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_breaker_state", Help: "0 closed, 1 open, 2 half-open",
+			ConstLabels: prometheus.Labels{"provider": m.Provider.Name, "model": m.ID}}, func() float64 { return float64(b.State()) }))
+	}
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("GET /v1/usage", s.usage)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	mux.HandleFunc("GET /readyz", s.ready)
+	if s.EvalHooks {
+		mux.HandleFunc("POST /api/eval/team", s.evalTeam)
+		mux.HandleFunc("GET /api/eval/providers", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, map[string]any{"providers": s.Router.Catalog.Names()})
+		})
+	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fail(w, apiErr{404, "invalid_request_error", "not_found", "Unknown route: " + r.Method + " " + r.URL.Path, "", 0})
+	})
+	return mux
+}
+
+// Metrics is served on a separate, private port.
+func (s *Server) Metrics() http.Handler { return promhttp.HandlerFor(s.reg, promhttp.HandlerOpts{}) }
+
+// Drain waits for budget settlements still in flight. Call after HTTP shutdown.
+func (s *Server) Drain() { s.settles.Wait() }
+
+type apiErr struct {
+	status          int
+	kind, code, msg string
+	param           string
+	retry           time.Duration
+}
+
+func (e apiErr) body() map[string]any {
+	var param any
+	if e.param != "" {
+		param = e.param
+	}
+	return map[string]any{"error": map[string]any{"message": e.msg, "type": e.kind, "param": param, "code": e.code}}
+}
+
+func fail(w http.ResponseWriter, e apiErr) {
+	if e.retry > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(e.retry.Seconds()))))
+		w.Header().Set("Retry-After-Ms", strconv.FormatInt(e.retry.Milliseconds(), 10))
+	}
+	writeJSON(w, e.status, e.body())
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func inr(micro int64) float64 { return float64(micro) / 1e6 }
+
+var errAuth = apiErr{401, "authentication_error", "invalid_api_key", "Missing or invalid API key. Send it as 'Authorization: Bearer tmt_live_…'.", "", 0}
+
+func (s *Server) auth(r *http.Request) *store.Key {
+	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return nil
+	}
+	return s.Store.Authenticate(r.Context(), strings.TrimSpace(token))
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	upstream, status, redisState := "live", 200, "ok"
+	if s.Router.Catalog.Mock {
+		upstream = "mock"
+	}
+	if err := s.Limits.Redis.Ping(ctx).Err(); err != nil {
+		status, redisState = 503, "down"
+	}
+	writeJSON(w, status, map[string]any{"redis": redisState, "upstream": upstream,
+		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version()})
+}
+
+func (s *Server) models(w http.ResponseWriter, r *http.Request) {
+	if s.auth(r) == nil {
+		fail(w, errAuth)
+		return
+	}
+	data := []map[string]any{{"id": "auto", "object": "model", "created": 0, "owned_by": "tomato"}}
+	for _, m := range s.Router.Catalog.Models {
+		data = append(data, map[string]any{"id": m.ID, "object": "model", "created": 0, "owned_by": m.Provider.Name})
+	}
+	writeJSON(w, 200, map[string]any{"object": "list", "data": data})
+}
+
+func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
+	k := s.auth(r)
+	if k == nil {
+		fail(w, errAuth)
+		return
+	}
+	u, err := s.Limits.Usage(r.Context(), k.Team.ID)
+	if err != nil {
+		fail(w, apiErr{503, "server_error", "usage_unavailable", "Usage is temporarily unavailable.", "", time.Second})
+		return
+	}
+	out := map[string]any{"team": k.Team.Slug, "period": s.Limits.Period(), "requests": u.Requests, "tokens": u.Tokens,
+		"spent_inr": inr(u.SpentMicro), "reserved_inr": inr(u.ReservedMicro), "resets_at": s.Limits.PeriodEnd()}
+	if k.Team.BudgetMicro >= 0 {
+		out["budget_inr"] = inr(k.Team.BudgetMicro)
+	}
+	if k.Team.TokenBudget >= 0 {
+		out["token_budget"] = k.Team.TokenBudget
+	}
+	writeJSON(w, 200, out)
+}
+
+const (
+	maxBudgetINR = 1e9
+	maxRPM       = 100_000
+)
+
+func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RPM           *int     `json:"rpm"`
+		BudgetINR     *float64 `json:"budget_inr"`
+		BlockedTopics []string `json:"blocked_topics"`
+		TokenBudget   *int64   `json:"token_budget"`
+		Policy        string   `json:"policy"`
+	}
+	bad := func(param, msg string) { fail(w, apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}) }
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) { // an empty body is allowed
+		bad("", "Request body must be a JSON object.")
+		return
+	}
+	t, rpm := store.Team{Policy: "cheapest", BudgetMicro: 1000 * 1e6, TokenBudget: -1, HardStop: true, BlockedTopics: in.BlockedTopics}, 60
+	if in.RPM != nil {
+		if rpm = *in.RPM; rpm < 1 || rpm > maxRPM {
+			bad("rpm", fmt.Sprintf("rpm must be between 1 and %d.", maxRPM))
+			return
+		}
+	}
+	if in.BudgetINR != nil {
+		if *in.BudgetINR < 0 || *in.BudgetINR > maxBudgetINR {
+			bad("budget_inr", "budget_inr must be zero or more.")
+			return
+		}
+		t.BudgetMicro = int64(math.Round(*in.BudgetINR * 1e6))
+	}
+	if in.TokenBudget != nil {
+		if *in.TokenBudget < 0 {
+			bad("token_budget", "token_budget must be zero or more.")
+			return
+		}
+		t.TokenBudget = *in.TokenBudget
+	}
+	if in.Policy != "" {
+		if !route.Policies[in.Policy] {
+			bad("policy", "policy must be cheapest, fastest or best.")
+			return
+		}
+		t.Policy = in.Policy
+	}
+	if len(t.BlockedTopics) > 50 {
+		bad("blocked_topics", "at most 50 blocked topics are allowed.")
+		return
+	}
+	created, token, err := s.Store.CreateTeam(r.Context(), t, rpm)
+	if err != nil {
+		slog.Error("create eval team", "err", err)
+		fail(w, apiErr{503, "server_error", "store_unavailable", "Could not create the team. Try again.", "", time.Second})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"api_key": token, "team_id": created.ID, "team": created.Slug, "rpm": rpm,
+		"budget_inr": inr(created.BudgetMicro), "blocked_topics": created.BlockedTopics, "policy": created.Policy})
+}
+
+// parseChaos reads "fail-provider=a,b; ..." and ignores names we do not serve.
+func parseChaos(h string) map[string]bool {
+	out := map[string]bool{}
+	for _, part := range strings.Split(h, ";") {
+		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
+		if strings.EqualFold(strings.TrimSpace(k), "fail-provider") {
+			for _, name := range strings.Split(v, ",") {
+				if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+					out[name] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+func decode(w http.ResponseWriter, r *http.Request, req *llm.Request) *apiErr {
+	// Read to EOF: only then does net/http notice a client that hangs up. The
+	// deadline covers the upload alone, never the response.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(30 * time.Second))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 20<<20))
+	_ = rc.SetReadDeadline(time.Time{})
+	if err == nil {
+		err = json.Unmarshal(body, req)
+	}
+	var tooBig *http.MaxBytesError
+	var wrongType *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &tooBig):
+		return &apiErr{413, "invalid_request_error", "request_too_large", "Request body is larger than 20 MB.", "", 0}
+	case errors.As(err, &wrongType):
+		return &apiErr{400, "invalid_request_error", "invalid_type", "Wrong type for " + wrongType.Field + ".", wrongType.Field, 0}
+	case err != nil:
+		return &apiErr{400, "invalid_request_error", "invalid_json", "Request body is not valid JSON.", "", 0}
+	}
+	if param, msg := req.Validate(); msg != "" {
+		return &apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}
+	}
+	return nil
+}
