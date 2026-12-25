@@ -100,12 +100,16 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 		"totals": `SELECT ` + stats + `, count(*) FILTER (WHERE fallbacks > 0 AND status = 200)::int AS rescued,
 			percentile_cont(0.95) WITHIN GROUP (ORDER BY overhead_us) FILTER (WHERE status = 200) / 1000 AS overhead_p95,
 			count(*) FILTER (WHERE pii <> '{}')::int AS with_pii, count(*) FILTER (WHERE schema_repaired)::int AS repaired,
-			count(*) FILTER (WHERE usage_estimated)::int AS estimated FROM traces WHERE ts >= $1`,
+			count(*) FILTER (WHERE usage_estimated)::int AS estimated,
+			count(*) FILTER (WHERE cache <> '')::int AS cache_asked, count(*) FILTER (WHERE cache = 'exact')::int AS cache_exact, count(*) FILTER (WHERE cache = 'similar')::int AS cache_similar,
+			(sum(saved_micro) / 1e6)::float8 AS saved FROM traces WHERE ts >= $1`,
 		"series": `SELECT (extract(epoch FROM ts - $1::timestamptz)::int / ` + strconv.Itoa(step) + `) AS bucket, ` + stats + ` FROM traces WHERE ts >= $1 GROUP BY 1 ORDER BY 1`,
 		"teams": `SELECT s.*, t.id::text AS team_id, t.budget_micro FROM (SELECT team, ` + stats + ` FROM traces WHERE ts >= $1 GROUP BY team ORDER BY spend DESC, requests DESC LIMIT 40) s
 			LEFT JOIN teams t ON t.slug = s.team ORDER BY spend DESC, requests DESC`,
 		"models": `SELECT provider, model, ` + stats + `, percentile_cont(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE status = 200) AS ttft
-			FROM traces WHERE ts >= $1 AND provider <> '' GROUP BY 1, 2 ORDER BY requests DESC`,
+			FROM traces WHERE ts >= $1 AND provider NOT IN ('', 'cache') GROUP BY 1, 2 ORDER BY requests DESC`,
+		"cache_teams": `SELECT team, count(*)::int AS asked, count(*) FILTER (WHERE cache <> 'miss')::int AS hits, (sum(saved_micro) / 1e6)::float8 AS saved
+			FROM traces WHERE ts >= $1 AND cache <> '' GROUP BY 1 ORDER BY saved DESC, hits DESC LIMIT 10`,
 		"attempts": `SELECT a->>'provider' AS provider, a->>'model' AS model, a->>'outcome' AS outcome, count(*)::int AS n
 			FROM traces, jsonb_array_elements(attempts) a WHERE ts >= $1 AND a->>'outcome' NOT IN ('ok', 'chaos') GROUP BY 1, 2, 3 ORDER BY n DESC`,
 		"refusals": `SELECT error_type, count(*)::int AS n FROM traces WHERE ts >= $1 AND error_type <> '' GROUP BY 1 ORDER BY n DESC`,
@@ -162,14 +166,14 @@ func (c *Console) queue(ctx context.Context) map[string]any {
 }
 
 const summary = `request_id, ts, team, conversation_id, policy, requested_model, provider, model, status, error_type, stream, tools, partial, schema_repaired,
- prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt`
+ prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt, cache, cache_score::float8 AS cache_score, cache_question, (saved_micro / 1e6)::float8 AS saved`
 
 func (c *Console) traces(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	rows, err := c.rows(r.Context(), `SELECT `+summary+` FROM traces WHERE ($1 = '' OR team = $1) AND ($2 = '' OR provider = $2)
 		AND ($3 = '' OR conversation_id = $3) AND ($4 = '' OR request_id = $4 OR conversation_id = $4 OR team = $4)
 		AND CASE $5 WHEN 'failed' THEN status >= 500 OR partial WHEN 'refused' THEN status BETWEEN 400 AND 498 WHEN 'fallback' THEN fallbacks > 0
-			WHEN 'pii' THEN pii <> '{}' WHEN 'repaired' THEN schema_repaired ELSE true END
+			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar') WHEN 'repaired' THEN schema_repaired ELSE true END
 		ORDER BY ts DESC LIMIT 100`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"))
 	reply(w, rows, err)
 }

@@ -22,9 +22,10 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 2. **Guard**: phone numbers, emails, Aadhaar, PAN, UPI, cards, GSTINs and OTPs become placeholders such as `[PHONE_1]`, in any Indian script's digits. Providers, traces and logs only ever see the placeholders. Then blocked topics: a keyword match on user messages, 403 if it hits.
 3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
 4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers. Free backup providers always come last.
-5. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
-6. **Check JSON**: if the caller gave a `response_format`, the reply is validated, with one repair attempt and then a 422.
-7. **Reply**, then settle the exact cost and queue a trace after the response is finished.
+5. **Look in the cache**: a question this team already asked is answered at no cost. See [The semantic cache](#the-semantic-cache).
+6. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
+7. **Check JSON**: if the caller gave a `response_format`, the reply is validated, with one repair attempt and then a 422.
+8. **Reply**, then settle the exact cost and queue a trace after the response is finished.
 
 A separate service, `console`, moves traces from the Redis queue into Postgres and serves the dashboard. If it is down, requests are unaffected and up to about 20,000 traces wait for it; beyond that, or if Redis is down, traces are dropped and the dashboard shows how many a gateway dropped.
 
@@ -55,6 +56,33 @@ A separate service, `console`, moves traces from the Redis queue into Postgres a
 Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model in `services/guard`. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
 
 `logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
+
+## The semantic cache
+
+It reuses an answer when a team asks the same question again, in the same words or in others. A wrong answer costs more than a miss, so every doubt is a miss:
+
+1. **Same setting.** Team, model or policy, system prompt, earlier turns and every parameter must match exactly. Teams can never see each other's answers.
+2. **Find candidates** among the last 300 questions, with a table of word vectors ([potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)).
+3. **Rules throw out lookalikes** that differ in a number, name, quotation, negation, opposite, word order or one meaningful word: "order OD-77341" and "order OD-98210", "turn on" and "turn off".
+4. **A small model decides** whether one answer serves both ([quora-roberta-base](https://huggingface.co/cross-encoder/quora-roberta-base)), asked both ways round. It must be 90% sure.
+
+Both models run inside the gateway. Requests with tools, several choices or a temperature above 0.7 are never cached. JSON replies, long or multi-line questions, and questions with images, and Hindi and other non-Latin scripts are reused only word for word, because the models know only English.
+
+Certainty (`cache_threshold`, 0.5 to 1) and lifetime (`cache_ttl_seconds`, one hour by default) are columns on `teams`, and can be passed to `/api/eval/team`. `"tomato": {"cache": "off"}` skips it for one request. The result is in `X-Tomato-Cache`; the dashboard shows hit rate and money saved. Hits cost ₹0 but still count towards requests per minute and token budgets. A team made through the grader hook with a budget under ₹5 starts with the cache off, because free answers would never use that budget up; pass `"cache": true` to turn it on.
+
+**Measured on public data**, 3,000 random rows of each, at the shipped setting. "Vectors alone" is the common design: reuse when cosine similarity is at least 0.9, with the same vectors.
+
+| Data | This cache | Vectors alone |
+|---|---|---|
+| Quora Question Pairs (Quora, via GLUE): real questions, 1,145 pairs the same, 1,855 not | reused 263, wrongly 9 | reused 334, wrongly 144 |
+| Banking77 (PolyAI): real bank customers' questions, replayed in order | 115 answers reused, 6 labelled another intent | 233 and 24 |
+| CLINC150 (Clinc): assistant requests, replayed | 83 and 0 | 98 and 2 |
+| PAWS (Google): sentences reworded to mislead, 1,309 the same, 1,691 not | reused 185, wrongly 9 | reused 1,287, wrongly 1,655 |
+| MASSIVE Hindi (Amazon): assistant requests, replayed | 0 and 0 | 2,610 and 2,113 |
+
+Read these with care. The deciding model was trained on Quora data, so that row flatters it, and the threshold was raised from 0.8 to 0.9 after seeing these results. Some labels are debatable: Banking77 files "What are the fees for top ups?" and "What are the fees for top-ups?" under different intents. The vectors are English-only, so the Hindi row shows why they are not used there, not how a multilingual model would do. We found no paraphrase set in Hinglish from a recognised source.
+
+The price of caution is reach: about one in four rephrasings is reused, and most savings come from questions repeated word for word. To repeat the measurements, see `services/gateway/internal/cache/testdata/real.py`.
 
 ## Prompts and evals
 
@@ -94,17 +122,19 @@ Its prompt is `refund_agent` in the registry. All the calls of one run share a c
 
 ```bash
 make test lint                                                                    # TEST_REDIS_URL enables the budget tests
-BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py   # any deployment, uses the official SDK
+BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py   # any deployment, uses the official SDK
 BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py tests/conformance/test_guardrails.py
 BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py
 ```
 
 The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
 
-**Preliminary overhead**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. Pattern redaction adds about 0.3 ms per 1,000 characters. Strict mode added 22 to 29 ms at p95 with up to 19 new 170-character messages a second on 2 threads, and 62 ms with 50 users at 24 a second; repeated text is cached. The semantic cache will add more.
+**Overhead with everything on**, 50 streams open at once, replies paced at 40 ms a word, prompts drawn at random from Banking77, two gateways and the load generator on one 4-vCPU container: p50 2.8 ms, p95 34 ms, p99 39 ms, 2,689 requests, no errors. These prompts are the cache's worst case, because so many resemble each other; most of the p95 is the question model, which gets at most 30 ms when the gateway is busy and 250 ms when it is quiet. If it is slower than that, the request goes to a provider. With replies that finish instantly, 200 new requests a second saturated the machine and p95 was 78 ms.
+
+**Earlier baseline**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. Pattern redaction adds about 0.3 ms per 1,000 characters. Strict mode added 22 to 29 ms at p95 with up to 19 new 170-character messages a second on 2 threads, and 62 ms with 50 users at 24 a second; repeated text is cached. These figures are from before tracing and the cache.
 
 ## What is not built
 
-Semantic cache, an LLM judge for open-ended answers, screens for managing teams, keys and budgets.
+An LLM judge for open-ended answers, screens for managing teams, keys and budgets.
 
 Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

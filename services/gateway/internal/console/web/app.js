@@ -141,6 +141,7 @@ function tiles(t) {
     tile("Spend", rupees(t.spend), `${count(t.tokens)} tokens`),
     tile("Failed", pct(t.failed, t.requests), `${count(t.failed)} requests`),
     tile("Saved by fallback", count(t.rescued), "answered after a provider failed"),
+    tile("Reused from cache", pct(t.cache_exact + t.cache_similar, t.cache_asked), `${count(t.cache_exact + t.cache_similar)} of ${count(t.cache_asked)} lookups, ${rupees(t.saved)} saved`),
     tile("Response time, p95", ms(t.p95), `${ms(t.p50)} at p50`),
     tile("Added by gateway, p95", t.overhead_p95 === null ? "–" : t.overhead_p95.toFixed(1) + " ms", "excludes waiting for providers"));
 }
@@ -204,6 +205,8 @@ async function overview() {
   drawCharts();
   teams(d.teams);
   models(d);
+  $("cache-sub").textContent = `${count(d.totals[0].cache_exact)} asked in the same words, ${count(d.totals[0].cache_similar)} in different words. Requests with tools or high randomness are never looked up.`;
+  table($("cache"), [["Team"], ["Hit rate", 1], ["Hits", 1], ["Lookups", 1], ["Saved", 1]], d.cache_teams.map((r) => el("tr", {}, el("td", {}, r.team), num(pct(r.hits, r.asked)), num(count(r.hits)), num(count(r.asked)), num(rupees(r.saved)))), "No request has looked in the cache in this period.");
   bars($("pii"), d.pii, (r) => KINDS[r.kind] || r.kind, "None found in this period.");
   bars($("refusals"), d.refusals, (r) => reason(r.error_type), "Every request was answered.");
   const dropped = (d.health || []).reduce((n, g) => n + g.traces_dropped, 0), q = d.queue;
@@ -219,6 +222,7 @@ async function overview() {
 // ── traces ──
 function result(t) {
   if (t.partial && t.status === 200) return el("span", { class: "state bad" }, reason(t.error_type));
+  if (t.cache === "exact" || t.cache === "similar") return el("span", { class: "state" }, "Answered from the cache");
   if (t.status === 200) return el("span", { class: "state" }, t.fallbacks ? "Answered after fallback" : "Answered");
   return el("span", { class: "state " + (t.status >= 500 ? "bad" : t.status === 499 ? "idle" : "warn") }, `${reason(t.error_type)}`);
 }
@@ -266,11 +270,12 @@ async function detail(id) {
   $("detail").replaceChildren(...[
     el("a", { href: "#traces" }, "← All traces"),
     el("section", {}, el("h2", {}, result(t)), el("p", { class: "sub" }, `${clock(t.ts, true)}, ${t.team}`),
-      t.attempts.length ? waterfall(t) : el("p", { class: "none" }, "Stopped before any provider was called."),
+      t.attempts.length ? waterfall(t) : el("p", { class: "none" }, t.cache_score ? "Answered from the cache, so no provider was called." : "Stopped before any provider was called."),
       el("dl", { class: "facts" }, fact("Cost", rupees(t.cost) + (t.usage_estimated ? " (estimated)" : "")), fact("Tokens in", count(t.prompt_tokens)), fact("Tokens out", count(t.completion_tokens)),
         fact("Total time", ms(t.latency_ms)), fact("First token", t.ttft_ms ? ms(t.ttft_ms) : "–"), fact("Added by gateway", (t.overhead_us / 1000).toFixed(1) + " ms"),
         fact("Model asked for", t.requested_model), fact("Routing policy", t.policy), fact("JSON repaired", t.schema_repaired ? "Yes" : "No"),
         fact("Hidden", Object.entries(t.pii).map(([k, n]) => `${n} × ${(KINDS[k] || k).toLowerCase()}`).join(", ") || "Nothing"),
+        t.cache ? fact("Cache", { exact: "Same question asked before", similar: `Judged the same question, ${Math.floor(t.cache_score * 100)}% sure`, miss: "Nothing to reuse" }[t.cache]) : null, t.cache_question ? fact("Earlier question", marked(t.cache_question)) : null, t.saved ? fact("Saved", rupees(t.saved)) : null,
         t.breaker_skipped.length ? fact("Skipped while resting", t.breaker_skipped.join(", ")) : null, t.chaos ? fact("Chaos test", t.chaos) : null, t.prompt ? fact("Prompt", el("a", { href: "#prompt-" + t.prompt.split("@")[0] }, t.prompt.replace("@", " version "))) : null,
         fact("Request id", t.request_id), fact("Settings version", t.config_version))),
     run.length > 1 ? el("section", {}, el("h2", {}, "Whole conversation"), el("p", { class: "sub" }, `${run.length} calls, ${rupees(run.reduce((a, r) => a + r.cost, 0))}, ${ms(run.reduce((a, r) => a + r.latency_ms, 0))} in total`),

@@ -20,6 +20,7 @@ def http(method, path, body=None, headers=None, base=BASE):
 
 
 def new_team(**kw):
+    kw.setdefault("cache", False)  # most tests are about what a provider does
     status, _, text = http("POST", "/api/eval/team", kw)
     assert status == 200, text
     return json.loads(text)["api_key"]

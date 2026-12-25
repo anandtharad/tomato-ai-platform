@@ -37,6 +37,10 @@ CREATE INDEX IF NOT EXISTS traces_ts ON traces (ts DESC);
 CREATE INDEX IF NOT EXISTS traces_team_ts ON traces (team, ts DESC);
 CREATE INDEX IF NOT EXISTS traces_conversation ON traces (conversation_id, ts) WHERE conversation_id <> '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS prompt text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_score real NOT NULL DEFAULT 0;
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_question text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS saved_micro bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS datasets (
   name       text PRIMARY KEY,

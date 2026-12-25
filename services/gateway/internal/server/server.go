@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"tomato/gateway/internal/cache"
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/llm"
 	"tomato/gateway/internal/pii"
@@ -46,7 +47,8 @@ type Server struct {
 	Router   *route.Router
 	Client   *provider.Client
 	Recorder *trace.Recorder
-	PIIModel *pii.Model   // nil when no guard service is configured
+	PIIModel *pii.Model // nil when no guard service is configured
+	Cache    *cache.Cache
 	Console  http.Handler // nil when the dashboard runs elsewhere
 
 	slots    chan struct{}
@@ -59,6 +61,7 @@ type Server struct {
 	attempts *prometheus.CounterVec
 	cost     *prometheus.CounterVec
 	guessed  prometheus.Counter
+	cached   *prometheus.CounterVec
 }
 
 func New(s *Server) *Server {
@@ -71,7 +74,8 @@ func New(s *Server) *Server {
 	s.overhead = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "tomato_gateway_overhead_seconds",
 		Buckets: []float64{.0005, .001, .0025, .005, .01, .025, .05, .1, .25}})
 	s.guessed = prometheus.NewCounter(prometheus.CounterOpts{Name: "tomato_usage_estimated_total"})
-	s.reg.MustRegister(s.requests, s.attempts, s.cost, s.overhead, s.guessed,
+	s.cached = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_cache_lookups_total"}, []string{"result"})
+	s.reg.MustRegister(s.cached, s.requests, s.attempts, s.cost, s.overhead, s.guessed,
 		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "tomato_traces_dropped_total"}, func() float64 { return float64(s.Recorder.Dropped.Load()) }),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_inflight_requests"}, func() float64 { return float64(len(s.slots)) }))
 	for _, m := range s.Router.Catalog.Models {
@@ -183,7 +187,17 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		status, redisState = 503, "down"
 	}
 	writeJSON(w, status, map[string]any{"redis": redisState, "upstream": upstream,
-		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": s.PIIModel != nil})
+		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": s.PIIModel != nil, "cache": s.cacheMode()})
+}
+
+func (s *Server) cacheMode() string {
+	switch {
+	case s.Cache == nil:
+		return "off"
+	case s.Cache.Models == nil:
+		return "exact"
+	}
+	return "semantic"
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
@@ -234,6 +248,9 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		Policy        string   `json:"policy"`
 		PII           string   `json:"pii"`
 		Name          string   `json:"name"`
+		Cache         *bool    `json:"cache"`
+		Threshold     *float64 `json:"cache_threshold"`
+		TTL           *int     `json:"cache_ttl_seconds"`
 	}
 	bad := func(param, msg string) { fail(w, apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}) }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -241,7 +258,8 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		bad("", "Request body must be a JSON object.")
 		return
 	}
-	t, rpm := store.Team{Policy: "cheapest", BudgetMicro: 1000 * 1e6, TokenBudget: -1, HardStop: true, BlockedTopics: in.BlockedTopics}, 60
+	t, rpm := store.Team{Policy: "cheapest", BudgetMicro: 1000 * 1e6, TokenBudget: -1, HardStop: true, BlockedTopics: in.BlockedTopics,
+		Cache: true, CacheThreshold: cache.DefaultThreshold, CacheTTLSeconds: 3600}, 60
 	if in.RPM != nil {
 		if rpm = *in.RPM; rpm < 1 || rpm > maxRPM {
 			bad("rpm", fmt.Sprintf("rpm must be between 1 and %d.", maxRPM))
@@ -254,6 +272,24 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t.BudgetMicro = int64(math.Round(*in.BudgetINR * 1e6))
+	}
+	// Cached answers are free, so a repeated question would never use up a small
+	// test budget. Such a team starts without the cache unless it asks for it.
+	t.Cache = t.BudgetMicro >= 5*1e6
+	if in.Cache != nil {
+		t.Cache = *in.Cache
+	}
+	if in.Threshold != nil {
+		if t.CacheThreshold = *in.Threshold; t.CacheThreshold < 0.5 || t.CacheThreshold > 1 {
+			bad("cache_threshold", "cache_threshold must be between 0.5 and 1.")
+			return
+		}
+	}
+	if in.TTL != nil {
+		if t.CacheTTLSeconds = *in.TTL; t.CacheTTLSeconds < 1 || t.CacheTTLSeconds > int(cache.MaxTTL.Seconds()) {
+			bad("cache_ttl_seconds", fmt.Sprintf("cache_ttl_seconds must be between 1 and %d.", int(cache.MaxTTL.Seconds())))
+			return
+		}
 	}
 	if in.TokenBudget != nil {
 		if *in.TokenBudget < 0 {
@@ -292,7 +328,7 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"api_key": token, "team_id": created.ID, "team": created.Slug, "rpm": rpm,
-		"budget_inr": inr(created.BudgetMicro), "blocked_topics": created.BlockedTopics, "policy": created.Policy})
+		"budget_inr": inr(created.BudgetMicro), "blocked_topics": created.BlockedTopics, "policy": created.Policy, "cache": created.Cache})
 }
 
 // parseChaos reads "fail-provider=a,b; ..." and ignores names we do not serve.

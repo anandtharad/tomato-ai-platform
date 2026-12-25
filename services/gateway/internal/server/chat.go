@@ -15,6 +15,7 @@ import (
 
 	"crypto/rand"
 
+	"tomato/gateway/internal/cache"
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/llm"
 	"tomato/gateway/internal/pii"
@@ -25,7 +26,10 @@ import (
 	"tomato/gateway/internal/trace"
 )
 
-const defaultExpectedOutput = 512
+const (
+	defaultExpectedOutput = 512
+	quietInflight         = 8 // up to this many requests at once, the cache may take its time
+)
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
@@ -179,6 +183,17 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	remember, hit := s.lookup(r.Context(), w, key.Team, policy, &req, rec)
+	if hit != nil {
+		tokens = hit.Usage.TotalTokens // counted for the team, though nothing is spent
+		sent := hit.Choices
+		if restore {
+			sent = restoreChoices(vault, sent)
+		}
+		s.replyFromCache(w, r, &req, hit, sent, rec, policy, start)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), s.TotalTimeout)
 	defer cancel()
 	// JSON cannot be repaired once sent, so a checked reply is held until it is right.
@@ -233,7 +248,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := replyMeta{ID: "chatcmpl-" + strings.TrimPrefix(id, "req_"), Created: start.Unix(), Model: rec.Model}
 	rec.Status = 200
-	defer func() { rec.Output = traceOutput(c, choices) }()
+	defer func() {
+		rec.Output = traceOutput(c, choices)
+		remember(c, choices)
+	}()
 	if req.Stream {
 		if whole {
 			c.replay(choices)
@@ -255,6 +273,89 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		"choices": sent, "usage": u, "x_tomato": s.extra(rec)})
 }
 
+// lookup consults the cache. The function it returns stores the answer a model
+// goes on to give, if that answer is fit to be reused.
+func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Team, policy string, req *llm.Request, rec *trace.Record) (func(*call, []llm.Choice), *cache.Hit) {
+	skip := func(*call, []llm.Choice) {}
+	// A chaos test is about providers, so it must reach them.
+	if s.Cache == nil || !t.Cache || rec.Chaos != "" || cache.Skip(req) != "" {
+		w.Header().Set("X-Tomato-Cache", "skip")
+		return skip, nil
+	}
+	ttl := time.Duration(t.CacheTTLSeconds) * time.Second
+	q := s.Cache.NewQuery(t.ID, policy, req)
+	if hit := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, len(s.slots) > quietInflight); hit != nil {
+		s.cached.WithLabelValues(hit.Kind).Inc()
+		return skip, hit
+	}
+	rec.Cache = "miss"
+	s.cached.WithLabelValues("miss").Inc()
+	w.Header().Set("X-Tomato-Cache", "miss")
+	return func(c *call, choices []llm.Choice) {
+		if choices == nil {
+			choices = c.agg.Result()
+		}
+		if rec.Status != 200 || rec.Partial || !reusable(choices) {
+			return
+		}
+		if m := s.Router.Catalog.Find(req.Model); m != nil && m != c.model {
+			return // a stand-in answered for the model that was asked for
+		}
+		a := cache.Answer{Choices: choices, Model: rec.Model, CostMicro: rec.CostMicroINR, At: time.Now(),
+			Usage: llm.Usage{PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens, TotalTokens: rec.PromptTokens + rec.CompletionTokens}}
+		s.settles.Add(1)
+		go func() {
+			defer s.settles.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := s.Cache.Keep(ctx, q, a, ttl); err != nil {
+				slog.Warn("answer not cached", "err", err)
+			}
+		}()
+	}, nil
+}
+
+// reusable: one finished, non-empty answer with no refusal, no tool call and no
+// personal data the model came up with itself.
+func reusable(choices []llm.Choice) bool {
+	if len(choices) != 1 || choices[0].FinishReason != "stop" {
+		return false
+	}
+	m := choices[0].Message
+	return m.Content != nil && strings.TrimSpace(*m.Content) != "" && m.Refusal == nil && len(m.ToolCalls) == 0 &&
+		pii.NewVault().Redact(*m.Content) == *m.Content
+}
+
+func (s *Server) replyFromCache(w http.ResponseWriter, r *http.Request, req *llm.Request, hit *cache.Hit, sent []llm.Choice, rec *trace.Record, policy string, start time.Time) {
+	rec.Status, rec.Provider, rec.Model, rec.Cache, rec.CacheScore, rec.SavedMicroINR = 200, "cache", hit.Model, hit.Kind, hit.Score, hit.CostMicro
+	rec.PromptTokens, rec.CompletionTokens = hit.Usage.PromptTokens, hit.Usage.CompletionTokens
+	if hit.Kind == "similar" {
+		rec.CacheQuestion = hit.Question
+	}
+	rec.Attempts = []trace.Attempt{}
+	setAttemptHeaders(w, rec, policy)
+	h := w.Header()
+	h.Set("X-Tomato-Provider", rec.Provider)
+	h.Set("X-Tomato-Model", rec.Model)
+	h.Set("X-Tomato-Cache", "hit-"+hit.Kind)
+	h.Set("X-Tomato-Cache-Score", strconv.FormatFloat(hit.Score, 'f', -1, 64))
+	h.Set("X-Tomato-Cache-Age", strconv.Itoa(int(time.Since(hit.At).Seconds())))
+	h.Set("X-Tomato-Overhead-Ms", fmt.Sprintf("%.2f", float64(time.Since(start).Microseconds())/1000))
+	meta := replyMeta{ID: "chatcmpl-" + strings.TrimPrefix(rec.RequestID, "req_"), Created: start.Unix(), Model: rec.Model}
+	c := cachedCall()
+	if req.Stream {
+		c.replay(sent)
+		for _, ch := range c.early {
+			c.agg.Add(ch) // so the stream knows the answer is complete
+		}
+		s.stream(w, r, req, c, rec, meta, func() llm.Usage { return hit.Usage }, nil)
+	} else {
+		writeJSON(w, 200, map[string]any{"id": meta.ID, "object": "chat.completion", "created": meta.Created, "model": meta.Model,
+			"choices": sent, "usage": hit.Usage, "x_tomato": s.extra(rec)})
+	}
+	rec.Output = traceOutput(c, hit.Choices) // the stored form, with placeholders
+}
+
 func extPolicy(r *llm.Request) string {
 	if r.Tomato == nil {
 		return ""
@@ -271,7 +372,7 @@ type replyMeta struct {
 func (s *Server) extra(rec *trace.Record) map[string]any {
 	return map[string]any{"request_id": rec.RequestID, "provider": rec.Provider, "policy": rec.Policy, "attempts": rec.Attempts,
 		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated, "prompt": rec.Prompt, "latency_ms": time.Since(rec.Time).Milliseconds(),
-		"guardrails": map[string]any{"pii_redacted": rec.PII, "schema_repaired": rec.SchemaRepaired}}
+		"guardrails": map[string]any{"pii_redacted": rec.PII, "schema_repaired": rec.SchemaRepaired}, "cache": map[string]any{"result": rec.Cache, "score": rec.CacheScore, "saved_inr": inr(rec.SavedMicroINR)}}
 }
 
 func setAttemptHeaders(w http.ResponseWriter, rec *trace.Record, policy string) {

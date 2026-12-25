@@ -11,7 +11,7 @@ services:
       gateway: {condition: service_healthy}
 
   gateway:
-    build: {context: ../services/gateway, target: gateway}
+    build: {context: .., target: gateway}
     restart: unless-stopped
     stop_grace_period: 30s
     deploy: {replicas: 2}
@@ -24,6 +24,7 @@ services:
       GLOBAL_DAILY_CAP_INR: ${GLOBAL_DAILY_CAP_INR:-500}
       INR_PER_USD: ${INR_PER_USD:-92.95}
       GUARD_URL: ${GUARD_URL:-}
+      CACHE_REDIS_URL: redis://cache:6379/0
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
@@ -41,7 +42,7 @@ services:
 
   # Drains the trace queue into Postgres and serves /dashboard/.
   console:
-    build: {context: ../services/gateway, target: console}
+    build: {context: .., target: console}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
@@ -97,12 +98,22 @@ services:
       interval: 2s
       retries: 30
 
-  # Holds money: nothing here may be evicted. The semantic cache gets its own instance.
+  # Holds money: nothing here may be evicted. The semantic cache has its own instance.
   redis:
     image: redis:7.4-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
     volumes: ["redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  # Losing this only means asking the models again, so it may evict and keeps nothing on disk.
+  cache:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s

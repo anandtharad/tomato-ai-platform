@@ -25,3 +25,6 @@
 | Agent ends with a JSON verdict from the model | the outcome is read from the database | a model can claim a refund it never made |
 | Agent sets the refund amount, capped by code | code sets the amount; the model gives a reason and items | nothing to talk it into |
 | Agent in TypeScript | Python | the guard service is already Python, so this adds no new language |
+| Cache embeddings from a separate TEI service | word vectors and a small judge inside the gateway | the free host allows no more services and 512 MB each; the gateway uses 230 to 270 MB with both |
+| Cache decides by vector similarity plus an entity check | rules, then a model trained to spot duplicate questions | similarity alone reused 144 wrong answers on 3,000 Quora pairs, against 9 |
+| Cache always in its own Redis | own Redis in Compose, shared and capped at 5,000 answers on Railway | same limit on services |

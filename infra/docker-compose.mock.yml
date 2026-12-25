@@ -5,7 +5,7 @@ services:
     depends_on:
       mockllm: {condition: service_healthy}
   mockllm:
-    build: {context: ../services/gateway, target: mockllm}
+    build: {context: .., target: mockllm}
     environment: {TOKEN_DELAY_MS: "${TOKEN_DELAY_MS:-2}"}
     ports: ["127.0.0.1:${MOCK_PORT:-18090}:8090"]
     healthcheck:
