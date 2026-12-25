@@ -81,6 +81,8 @@ func (r *Router) Plan(req *llm.Request, policy string) []*provider.Model {
 		}
 		return list[i].Quality > list[j].Quality
 	})
+	list = spread(list)
+	sort.SliceStable(list, func(i, j int) bool { return !list[i].Provider.Backup && list[j].Provider.Backup })
 	if pin := r.Catalog.Find(req.Model); pin != nil {
 		for i, m := range list {
 			if m == pin {
@@ -89,7 +91,7 @@ func (r *Router) Plan(req *llm.Request, policy string) []*provider.Model {
 			}
 		}
 	}
-	return spread(list)
+	return list
 }
 
 func spread(list []*provider.Model) []*provider.Model {

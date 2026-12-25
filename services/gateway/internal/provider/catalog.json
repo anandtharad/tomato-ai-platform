@@ -41,6 +41,13 @@
       "models": [
         {"id": "MiniMaxAI/MiniMax-M3.1-Flash", "in": 0.15, "out": 0.60, "cached": 0.015, "quality": 68, "ttft_ms": 700, "extra": {"reasoning": {"enabled": false}}}
       ]
+    },
+    {
+      "name": "openrouter", "protocol": "openai", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
+      "max_tokens_field": "max_tokens", "seed": true, "backup": true,
+      "models": [
+        {"id": "nvidia/nemotron-3.5-super-vl:free", "free": true, "quality": 65, "ttft_ms": 600, "vision": true, "extra": {"reasoning": {"enabled": false}}}
+      ]
     }
   ]
 }

@@ -195,6 +195,9 @@ func TestPolicies(t *testing.T) {
 		if len(seen) != 5 {
 			t.Errorf("%s: first five attempts cover only %v", policy, seen)
 		}
+		if seen["openrouter"] || !plan[len(plan)-1].Provider.Backup {
+			t.Errorf("%s: the backup provider is not last", policy)
+		}
 	}
 	pinned := ask(t, `{"model":"gemini-helium","messages":[{"role":"user","content":"hi"}]}`)
 	if got := r.Plan(pinned, "cheapest")[0].ID; got != "gemini-helium" {
