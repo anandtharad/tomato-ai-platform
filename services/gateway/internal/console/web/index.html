@@ -26,6 +26,7 @@
   </div>
   <section><h2>Spend by team</h2><div class="scroll"><table id="teams"></table></div></section>
   <section><h2>Models</h2><p class="sub">Resting means the circuit breaker is keeping traffic away after repeated failures</p><div class="scroll"><table id="models"></table></div></section>
+  <section><h2>Answers reused</h2><p class="sub" id="cache-sub"></p><div class="scroll"><table id="cache"></table></div></section>
   <div class="pair">
     <section><h2>Personal data hidden</h2><p class="sub">Values replaced before reaching a provider</p><div id="pii"></div></section>
     <section><h2>Requests not answered</h2><p class="sub">Refused by a limit or policy, or failed</p><div id="refusals"></div></section>
@@ -35,7 +36,7 @@
 
 <main id="traces" hidden>
   <form class="filters" id="filters">
-    <label>Show <select id="f-show"><option value="">Everything</option><option value="fallback">Used a fallback</option><option value="failed">Failed</option><option value="refused">Refused</option><option value="pii">Personal data hidden</option><option value="repaired">JSON repaired</option></select></label>
+    <label>Show <select id="f-show"><option value="">Everything</option><option value="fallback">Used a fallback</option><option value="failed">Failed</option><option value="refused">Refused</option><option value="pii">Personal data hidden</option><option value="cache">From the cache</option><option value="repaired">JSON repaired</option></select></label>
     <label>Provider <select id="f-provider"><option value="">Any</option></select></label>
     <label class="grow">Find <input id="f-q" type="search" placeholder="Team, request id or conversation id" autocomplete="off"></label>
   </form>

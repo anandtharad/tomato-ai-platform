@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS teams (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS pii_strict boolean NOT NULL DEFAULT false;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS cache_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS cache_threshold real NOT NULL DEFAULT 0.9;  -- how sure the model must be that two questions are the same
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS cache_ttl_seconds integer NOT NULL DEFAULT 3600;
 CREATE TABLE IF NOT EXISTS api_keys (
   key_id      text PRIMARY KEY,
   team_id     uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE,

@@ -26,7 +26,7 @@ jobs:
       - run: pip install pytest && python -m pytest -q tests
         working-directory: services/agent
       - run: make env mock-strict
-      - run: python -m pytest -q -n 4 tests/conformance/test_contract.py
+      - run: python -m pytest -q -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py
         env: {BASE_URL: "http://localhost"}
       - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_guardrails.py tests/conformance/test_strict.py
         env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090", STRICT: "1"}

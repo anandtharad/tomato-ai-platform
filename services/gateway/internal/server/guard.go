@@ -8,6 +8,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"tomato/gateway/internal/llm"
@@ -118,6 +119,13 @@ type ended struct{}
 
 func (ended) Next() (llm.Chunk, error) { return llm.Chunk{}, io.EOF }
 func (ended) Close() error             { return nil }
+
+// cachedCall stands in for an upstream call when the answer is already here.
+func cachedCall() *call {
+	idle := time.NewTimer(time.Hour)
+	return &call{stream: ended{}, cancel: func() {}, watchdog: idle, silent: new(atomic.Bool), idle: time.Hour, waited: new(time.Duration),
+		report: func(route.Result) {}, agg: llm.NewAggregator(), started: time.Now()}
+}
 
 // replay turns a finished call back into a stream of its checked choices.
 func (c *call) replay(choices []llm.Choice) {

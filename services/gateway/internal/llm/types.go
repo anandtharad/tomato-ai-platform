@@ -114,6 +114,8 @@ type Extension struct {
 	Prompt *PromptRef `json:"prompt"`
 	// Fallback set to false keeps the request on the named model, for evals.
 	Fallback *bool `json:"fallback"`
+	// Cache set to "off" always asks a model.
+	Cache string `json:"cache"`
 }
 
 type Request struct {

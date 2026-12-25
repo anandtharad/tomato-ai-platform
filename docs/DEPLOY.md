@@ -38,6 +38,10 @@ With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the 
    `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
 4. **Settings → Networking → Generate Domain.** Each run makes 2 to 4 model calls.
 
+## The semantic cache
+
+Nothing to set up: the models are inside the image. `/readyz` shows `"cache":"semantic"` when they loaded and `"exact"` when they did not. The gateway needs about 300 MB; if the host stops it for using too much memory, set `CACHE_MODELS_DIR` to `none`, and the cache matches word for word only. It shares the budgets' Redis unless `CACHE_REDIS_URL` is set.
+
 ## Optional: strict PII mode
 
 Needs about 400 MB of memory, so it fits the trial's 1 GB per service but is tight on the Free plan's 0.5 GB.

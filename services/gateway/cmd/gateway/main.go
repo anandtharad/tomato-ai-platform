@@ -13,6 +13,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"tomato/gateway/internal/cache"
 	"tomato/gateway/internal/console"
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/pii"
@@ -99,6 +100,25 @@ func run() error {
 
 	if u := os.Getenv("GUARD_URL"); u != "" {
 		s.PIIModel = pii.NewModel(u)
+	}
+
+	if env("CACHE_ENABLED", "true") == "true" {
+		s.Cache = &cache.Cache{Redis: rdb, MaxEntries: int64(number("CACHE_MAX_ENTRIES", 5000))}
+		if u := os.Getenv("CACHE_REDIS_URL"); u != "" {
+			o, err := redis.ParseURL(u)
+			if err != nil {
+				return err
+			}
+			own := redis.NewClient(o)
+			defer own.Close()
+			s.Cache.Redis = own
+		}
+		if dir := os.Getenv("CACHE_MODELS_DIR"); dir != "" && dir != "none" {
+			if s.Cache.Models, err = cache.LoadModels(dir); err != nil {
+				slog.Error("question models did not load; the cache matches word for word only", "err", err)
+				s.Cache.Models = nil
+			}
+		}
 	}
 
 	go s.ReportHealth(ctx)

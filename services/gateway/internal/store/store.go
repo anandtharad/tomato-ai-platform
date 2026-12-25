@@ -34,6 +34,9 @@ type Team struct {
 	HardStop         bool
 	PIIStrict        bool
 	BlockedTopics    []string
+	Cache            bool
+	CacheThreshold   float64
+	CacheTTLSeconds  int
 }
 
 type Key struct {
@@ -93,13 +96,13 @@ func (s *Store) reloadLocked(ctx context.Context) error {
 			return err
 		}
 		teams := map[string]*Team{}
-		rows, err := tx.Query(ctx, "SELECT id::text, slug, policy, budget_micro, token_budget, hard_stop, blocked_topics, pii_strict FROM teams")
+		rows, err := tx.Query(ctx, "SELECT id::text, slug, policy, budget_micro, token_budget, hard_stop, blocked_topics, pii_strict, cache_enabled, cache_threshold::float8, cache_ttl_seconds FROM teams")
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			t := &Team{}
-			if err := rows.Scan(&t.ID, &t.Slug, &t.Policy, &t.BudgetMicro, &t.TokenBudget, &t.HardStop, &t.BlockedTopics, &t.PIIStrict); err != nil {
+			if err := rows.Scan(&t.ID, &t.Slug, &t.Policy, &t.BudgetMicro, &t.TokenBudget, &t.HardStop, &t.BlockedTopics, &t.PIIStrict, &t.Cache, &t.CacheThreshold, &t.CacheTTLSeconds); err != nil {
 				return err
 			}
 			teams[t.ID] = t
@@ -346,9 +349,9 @@ func (s *Store) CreateTeam(ctx context.Context, t Team, rpm int) (Team, string, 
 		t.BlockedTopics = []string{}
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO teams (slug, policy, budget_micro, token_budget, hard_stop, blocked_topics, pii_strict)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`,
-			t.Slug, t.Policy, t.BudgetMicro, t.TokenBudget, t.HardStop, t.BlockedTopics, t.PIIStrict).Scan(&t.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO teams (slug, policy, budget_micro, token_budget, hard_stop, blocked_topics, pii_strict, cache_enabled, cache_threshold, cache_ttl_seconds)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id::text`,
+			t.Slug, t.Policy, t.BudgetMicro, t.TokenBudget, t.HardStop, t.BlockedTopics, t.PIIStrict, t.Cache, t.CacheThreshold, t.CacheTTLSeconds).Scan(&t.ID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "INSERT INTO api_keys (key_id, team_id, secret_hmac, rpm) VALUES ($1,$2,$3,$4)", id, t.ID, s.hash(secret), rpm)
