@@ -266,9 +266,10 @@ func (c *Console) backfill(ctx context.Context) error {
 	})
 }
 
-// summary reads the totals since start and groups them for the overview.
-func (c *Console) summary(ctx context.Context, start time.Time, step, res int) (map[string]any, error) {
-	rows, err := c.Pool.Query(ctx, "SELECT bucket, kind, name, data FROM rollups WHERE res = $1 AND bucket >= $2", res, start.Unix())
+// summary reads the totals since start and groups them for the overview,
+// for one team if given.
+func (c *Console) summary(ctx context.Context, start time.Time, step, res int, team string) (map[string]any, error) {
+	rows, err := c.Pool.Query(ctx, "SELECT bucket, kind, name, data FROM rollups WHERE res = $1 AND bucket >= $2 AND ($3 = '' OR kind = 'team' AND name = $3)", res, start.Unix(), team)
 	if err != nil {
 		return nil, err
 	}

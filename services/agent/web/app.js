@@ -57,7 +57,7 @@ function finish(e) {
 }
 async function resolve() {
   const b = $("go"), reply = $("reply");
-  b.disabled = true; reply.textContent = "Working on it…"; $("answer").classList.add("idle");
+  b.disabled = true; document.body.classList.add("busy"); reply.textContent = "Working on it…"; $("answer").classList.add("idle");
   $("facts").hidden = true; $("steps").replaceChildren(); $("steps-title").hidden = false;
   let text = "", done = false;
   try {
@@ -79,7 +79,7 @@ async function resolve() {
     }
     if (!done) throw new Error("The connection dropped before the agent finished. Try again.");
   } catch (e) { reply.textContent = e.message; $("answer").classList.add("idle"); }
-  b.disabled = false;
+  b.disabled = false; document.body.classList.remove("busy");
 }
 $("go").addEventListener("click", resolve);
 load().catch((e) => ($("reply").textContent = e.message));

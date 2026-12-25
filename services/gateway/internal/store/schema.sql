@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS team_changes (
   change     text NOT NULL,
   changed_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE team_changes ADD COLUMN IF NOT EXISTS who text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS team_changes_team ON team_changes (team_id, id DESC);
 INSERT INTO config_version (version) VALUES (1) ON CONFLICT DO NOTHING;
 
@@ -91,6 +92,7 @@ CREATE TABLE IF NOT EXISTS prompt_moves (
   forced       boolean NOT NULL DEFAULT false,
   moved_at     timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE prompt_moves ADD COLUMN IF NOT EXISTS who text NOT NULL DEFAULT '';
 -- "What was version 2?" must always have the same answer.
 CREATE OR REPLACE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'prompt versions cannot be changed; add a new version'; END $$;

@@ -46,6 +46,12 @@ const outcome = (o) => ({ ok: "answered", http_429: "rate limited", http_401: "k
 
 const state = { hours: 24, tab: "requests", show: "" };
 
+// Who is signed in. The server decides what they may do; this only hides what
+// would be refused.
+let me = null;
+const can = (area) => !!me?.can.includes(area);
+const only = (area, node) => (can(area) ? node() : null);
+
 // Every page starts the same way: what it is, one line about it, what you can do.
 const head = (title, sub, ...actions) => el("div", { class: "head" }, el("div", {}, el("h1", {}, title), sub ? el("p", {}, sub) : null), actions.some(Boolean) ? el("div", { class: "actions" }, actions.filter(Boolean)) : null);
 
@@ -62,6 +68,7 @@ function closeForm() { const d = sheet; sheet = null; d?.remove(); }
 
 async function get(path, send) {
   const r = await fetch("api/" + path, send && { method: send.method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(send.body) });
+  if (r.status === 401) { signedOut(); throw new Error("Sign in to continue."); }
   const body = await r.json().catch(() => ({ error: "The server did not answer properly." }));
   if (!r.ok) throw new Error(body.error);
   return body;
@@ -150,6 +157,7 @@ function timeChart(box, data, series, opts) {
     show(at + move, { clientX: r.left + x(Math.max(0, Math.min(n - 1, at + move))), clientY: r.top + 20 });
   });
   svg.style.height = H + "px";
+  if (box.dataset.shown !== state.tab) { svg.setAttribute("class", "draw"); box.dataset.shown = state.tab; }
   box.append(svg);
 }
 
@@ -158,8 +166,8 @@ const table = (node, heads, rows, none) => node.replaceChildren(
 const num = (x) => el("td", { class: "num" }, x);
 
 // ── overview ──
-const COLORS = { ai: "var(--s1)", saved: "var(--s2)", bad: "var(--s3)", brand: "var(--brand)", near: "var(--warn)" };
-const share = (a, b) => { const p = b ? (100 * a) / b : 0; return (a < b && p > 99.9 ? "99.9" : p.toFixed(p % 1 && p < 99.95 ? 1 : 0)) + "%"; };
+const COLORS = { ai: "var(--s1)", saved: "var(--s2)", bad: "var(--s3)", near: "var(--warn)" };
+const share = (a, b) => { const p = b ? (100 * a) / b : 0; if (a && p < 0.1) return "under 0.1%"; return (a < b && p > 99.9 ? "99.9" : p.toFixed(p % 1 && p < 99.95 ? 1 : 0)) + "%"; };
 
 function headline(d) {
   const t = d.totals[0], fair = t.requests - t.refused, hits = t.cache_exact + t.cache_similar + t.cache_shared;
@@ -171,28 +179,49 @@ function headline(d) {
   $("headline-sub").textContent = `In ${span}, ${facts.join(" and ") || "no provider failed and nothing was asked twice"}.`;
 }
 
-// Bands run from all requests on the left to whoever answered them on the right.
+// Ribbons run from all requests on the left to whoever answered them on the
+// right, with a few dots travelling along each: more dots, more traffic.
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const COOL = [["#2f6bff", "#8b5cf6"], ["#12a5e8", "#2f6bff"], ["#6a5cff", "#c45cf0"], ["#3d8bff", "#19c2d8"]];
+function ribbon(svg, id, colors, x0, a0, a1, x1, b0, b1, dots) {
+  const m = (x0 + x1) / 2, g = shape("linearGradient", { id, gradientUnits: "userSpaceOnUse", x1: x0, x2: x1, y1: 0, y2: 0 });
+  colors.forEach((c, i) => g.append(shape("stop", { offset: i / (colors.length - 1), "stop-color": c })));
+  svg.append(g, shape("path", { fill: `url(#${id})`, d: `M${x0} ${a0}C${m} ${a0} ${m} ${b0} ${x1} ${b0}V${b1}C${m} ${b1} ${m} ${a1} ${x0} ${a1}Z` }));
+  if (calm) return;
+  const a = (a0 + a1) / 2, b = (b0 + b1) / 2, r = Math.max(1.4, Math.min(3, (b1 - b0) / 3));
+  for (let i = 0; i < dots; i++) {
+    const c = shape("circle", { r, fill: "#fff" }), time = 3.4 + (i % 3) * 0.7;
+    c.append(shape("animateMotion", { dur: time + "s", begin: -(time * i) / dots + "s", repeatCount: "indefinite", path: `M${x0} ${a}C${m} ${a} ${m} ${b} ${x1} ${b}` }));
+    svg.append(c);
+  }
+}
+let flowed = "";
 function flow(d) {
   const t = d.totals[0], hits = t.cache_exact + t.cache_similar + t.cache_shared, by = new Map(), tries = new Map();
   for (const m of d.models) { const p = by.get(m.provider) || { n: 0, spend: 0, models: 0 }; p.n += m.requests; p.spend += m.spend; p.models++; by.set(m.provider, p); }
   for (const a of d.attempts) tries.set(a.provider, (tries.get(a.provider) || 0) + a.n);
-  const rows = [...by].sort((a, b) => b[1].n - a[1].n).map(([name, p]) => ({ name: brand(name), n: p.n, color: COLORS.ai, note: `${rupees(p.spend)}, ${p.models} model${p.models === 1 ? "" : "s"}`, warn: tries.get(name) ? `Failed ${count(tries.get(name))} times on the way` : null }));
-  if (hits) rows.unshift({ name: "Cache", n: hits, color: COLORS.saved, note: `Free, saved ${rupees(t.saved)}` });
-  if (t.refused) rows.push({ name: "Refused", n: t.refused, color: "var(--ink-2)", note: "By a limit or policy" });
-  if (t.failed) rows.push({ name: "Failed", n: t.failed, color: COLORS.bad, note: "Every model tried" });
+  const rows = [...by].sort((a, b) => b[1].n - a[1].n).map(([name, p], i) => ({ name: brand(name), n: p.n, colors: COOL[i % 4], note: `${rupees(p.spend)}, ${p.models} model${p.models === 1 ? "" : "s"}`, warn: tries.get(name) ? `Failed ${count(tries.get(name))} times on the way` : null }));
+  if (hits) rows.unshift({ name: "Cache", n: hits, colors: ["#0f9d74", "#9bd13c"], note: `Free, saved ${rupees(t.saved)}` });
+  if (t.refused) rows.push({ name: "Refused", n: t.refused, colors: ["#8a8a94", "#b9b9c2"], note: "By a limit or policy" });
+  if (t.failed) rows.push({ name: "Failed", n: t.failed, colors: ["#ff9a3d", "#e5484d"], note: "Every model tried" });
+  const sig = JSON.stringify(rows) + $("flow").clientWidth;
+  if (sig === flowed && $("flow").firstChild) return; // nothing new, so let the dots run on
+  const first = !flowed;
+  flowed = sig;
   if (!rows.length) return $("flow").replaceChildren(el("p", { class: "none" }, "This fills in with the first request."));
-  const total = rows.reduce((a, r) => a + r.n, 0), H = rows.map((r) => (r.warn ? 74 : 56)), tall = H.reduce((a, b) => a + b, 0), svg = shape("svg", { role: "img", "aria-label": rows.map((r) => `${r.name} ${r.n}`).join(", "), preserveAspectRatio: "none", viewBox: `0 0 100 ${tall}` });
+  const total = rows.reduce((a, r) => a + r.n, 0), H = rows.map((r) => (r.warn ? 76 : 58)), tall = H.reduce((a, b) => a + b, 0);
+  const svg = shape("svg", { role: "img", class: first ? "draw" : "", "aria-label": rows.map((r) => `${r.name} ${r.n}`).join(", ") });
+  $("flow").replaceChildren(el("div", { class: "flow", style: `height:${tall}px` }, el("div", { class: "from" }, el("b", {}, count(t.requests)), "requests"), svg,
+    el("ul", {}, rows.map((r, i) => el("li", { style: `height:${H[i]}px` }, el("b", {}, `${r.name} ${count(r.n)}`), el("span", {}, `${share(r.n, total)}. ${r.note}`), r.warn ? el("em", {}, r.warn) : null)))));
   // Widths follow the counts, but nothing gets so thin that it disappears.
-  const wide = tall * 0.52, w = rows.map((r) => Math.max(3, (wide * r.n) / total)), start = (tall - w.reduce((a, b) => a + b, 0)) / 2;
-  let left = start, right = 0;
+  const W = svg.clientWidth, w = rows.map((r) => Math.max(3, (tall * 0.52 * r.n) / total));
+  svg.setAttribute("viewBox", `0 0 ${W} ${tall}`);
+  let left = (tall - w.reduce((a, b) => a + b, 0)) / 2, right = 0;
   rows.forEach((r, i) => {
-    const mid = right + H[i] / 2, h = Math.min(w[i], H[i] - 10), a = mid - h / 2, b = mid + h / 2;
-    svg.append(shape("path", { fill: r.color, "fill-opacity": 0.88, d: `M0 ${left}C45 ${left} 55 ${a} 100 ${a}V${b}C55 ${b} 45 ${left + w[i]} 0 ${left + w[i]}Z` }));
+    const mid = right + H[i] / 2, h = Math.min(w[i], H[i] - 12);
+    ribbon(svg, "rb" + i, r.colors, 0, left, left + w[i], W, mid - h / 2, mid + h / 2, r.n / total > 0.3 ? 6 : r.n / total > 0.08 ? 3 : 1);
     left += w[i] + 0.8; right += H[i];
   });
-  const box = el("div", { class: "flow", style: `height:${tall}px` }, el("div", { class: "from" }, el("b", {}, count(t.requests)), "requests"), svg,
-    el("ul", {}, rows.map((r, i) => el("li", { style: `height:${H[i]}px` }, el("b", {}, `${r.name} ${count(r.n)}`), el("span", {}, `${share(r.n, total)}. ${r.note}`), r.warn ? el("em", {}, r.warn) : null))));
-  $("flow").replaceChildren(box);
 }
 
 function wait(t) {
@@ -200,7 +229,7 @@ function wait(t) {
   const top = t.p95, lane = (label, all, ours) => [el("span", {}, label), el("div", { class: "lane", style: `width:${Math.max(6, (100 * all) / top)}%` }, el("i", { style: `width:${Math.max(0.6, (100 * ours) / all)}%` }), el("i", { style: "flex:1" })), el("b", {}, ms(all))];
   $("wait").replaceChildren(el("p", { class: "sub" }, `Of a typical ${ms(t.p50)}, this platform adds ${ms(t.overhead_p50)}. The rest is the AI model writing its reply${t.ttft ? `, whose first words arrive after ${ms(t.ttft)}` : ""}.`),
     el("div", { class: "wait" }, lane("Typical", t.p50, t.overhead_p50), lane("Slowest 1 in 20", t.p95, t.overhead_p95)),
-    el("p", { class: "keys" }, el("span", {}, el("i", { style: "background:var(--brand)" }), `This platform, ${ms(t.overhead_p50)} typically and ${ms(t.overhead_p95)} at worst for 19 in 20`), el("span", {}, el("i", { style: "background:var(--s1)" }), "AI model")));
+    el("p", { class: "keys" }, el("span", {}, el("i", { style: "background:var(--ours)" }), `This platform, ${ms(t.overhead_p50)} typically and ${ms(t.overhead_p95)} at worst for 19 in 20`), el("span", {}, el("i", { style: "background:var(--s1)" }), "AI model")));
 }
 
 function money(t) {
@@ -211,14 +240,14 @@ function money(t) {
 
 function teams(rows) {
   const top = Math.max(...rows.map((r) => r.spend || 0), 1e-12);
-  table($("teams"), [["Team"], ["Spend"], ["Budget this month"], ["Requests", 1], ["From cache", 1], ["Failed", 1], ["Slowest 1 in 20", 1]], rows.map((r) => {
+  table($("teams"), [["Team"], ["Spend"], ["Budget this month"], ["Requests", 1], ["From cache", 1], ["Failed", 1], ["Slow end", 1]], rows.map((r) => {
     let budget = el("span", { class: "muted" }, "No limit");
     if (r.budget_micro >= 0 && r.budget_micro !== null && r.budget_micro !== undefined) {
       const cap = r.budget_micro / 1e6, used = r.month_spend || 0, part = cap ? used / cap : 1;
       budget = el("span", {}, el("span", { class: "meter" + (part >= 1 ? " over" : part >= 0.8 ? " high" : "") }, el("span", { style: `width:${Math.min(100, part * 100)}%` })), `${part > 0 && part < 0.01 ? "under 1" : Math.round(part * 100)}% of ${rupees(cap)}`);
     }
     return el("tr", {}, el("td", {}, el("a", { href: r.team_id ? "#team-" + r.team_id : "#traces", onclick: () => { if (!r.team_id) $("f-q").value = r.team; } }, r.team)),
-      el("td", {}, el("div", { class: "bar" }, el("span", { style: `width:${(130 * (r.spend || 0)) / top}px` }), rupees(r.spend))),
+      el("td", {}, el("div", { class: "bar" }, el("span", { style: `width:${(96 * (r.spend || 0)) / top}px` }), rupees(r.spend))),
       el("td", {}, budget), num(count(r.requests)), num(r.asked ? pct(r.hits, r.asked) : "–"), num(pct(r.failed, r.requests)), num(ms(r.p95)));
   }), "No team has sent a request in this period.");
 }
@@ -377,6 +406,7 @@ async function refresh(quiet) {
   for (const v of Object.keys(PAGES)) $(v).hidden = v !== view;
   document.querySelectorAll("nav a").forEach((a) => (a.hash === "#" + page.tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.querySelectorAll(".range button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.hours === state.hours)));
+  if (!me) return;
   if (!quiet) { $(view).classList.add("stale"); scrollTo(0, 0); }
   try {
     await page.load(id);
@@ -385,6 +415,7 @@ async function refresh(quiet) {
     if (mine === turn) { fail(e); if (page.prefix) $(view).replaceChildren(el("a", { href: "#" + page.tab }, "← Back")); }
   }
   $(view).classList.remove("stale");
+  if (!quiet) { $(view).classList.add("enter"); setTimeout(() => $(view).classList.remove("enter"), 1400); }
 }
 $("tabs").addEventListener("click", (e) => { if (e.target.dataset.tab) { state.tab = e.target.dataset.tab; drawChart(); } });
 function fail(e) {
@@ -396,6 +427,61 @@ document.querySelector(".range").addEventListener("click", (e) => { if (e.target
 $("filters").addEventListener("submit", (e) => e.preventDefault());
 let typing; $("filters").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => refresh(true), 250); });
 addEventListener("hashchange", () => { closeForm(); refresh(); });
-let sizing; addEventListener("resize", () => { clearTimeout(sizing); sizing = setTimeout(drawChart, 150); });
+let sizing; addEventListener("resize", () => { clearTimeout(sizing); sizing = setTimeout(() => { drawChart(); if (last) flow(last); }, 150); });
 setInterval(() => { if (!document.hidden && PAGES[here()[0]].live && $("tip").hidden) refresh(true); }, 10000);
-addEventListener("DOMContentLoaded", () => refresh());
+
+// ── signing in ──
+const ROLES = { admin: "Admin", builder: "Builder", viewer: "Viewer", team: "Team member" };
+function signedOut() {
+  me = null; closeForm();
+  document.body.classList.add("out"); $("login").hidden = false;
+  river();
+}
+async function boot() {
+  const r = await fetch("api/me");
+  if (r.status === 401) return signedOut();
+  me = await r.json();
+  document.body.classList.remove("out"); $("login").hidden = true;
+  $("me-name").textContent = me.name; $("me-role").textContent = me.team ? `${ROLES[me.role]}, ${me.team}` : ROLES[me.role];
+  $("pw").hidden = !me.own_password;
+  document.querySelectorAll("nav a").forEach((a) => (a.hidden = !me.sees.includes(a.dataset.area)));
+  if (me.must_change) return passwordForm();
+  await refresh();
+}
+$("signin").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const go = $("in-go"), oops = $("in-oops");
+  go.disabled = true; oops.hidden = true;
+  try {
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: $("in-email").value, password: $("in-pass").value }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Signing in failed. Try again.");
+    $("in-pass").value = "";
+    await boot();
+  } catch (err) { oops.textContent = err.message; oops.hidden = false; }
+  go.disabled = false;
+});
+$("out").addEventListener("click", async () => { await fetch("api/me/logout", { method: "POST" }); location.hash = ""; signedOut(); });
+$("pw").addEventListener("click", () => passwordForm());
+function passwordForm() {
+  const box = (k) => el("input", { type: "password", autocomplete: k }), old = box("current-password"), next = box("new-password"), again = box("new-password");
+  openForm(me.must_change ? "Choose your own password" : "Change your password", me.must_change ? "The one you were given works only once." : "You stay signed in here, and are signed out everywhere else.",
+    el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, el("label", { class: "stack" }, el("span", {}, "Current password"), old), el("label", { class: "stack" }, el("span", {}, "New password, 10 characters or more"), next), el("label", { class: "stack" }, el("span", {}, "New password again"), again),
+      el("div", { class: "row" }, act("Save password", async () => { if (next.value !== again.value) throw new Error("The two new passwords differ."); await get("me/password", { body: { old: old.value, new: next.value } }); closeForm(); await boot(); }, "main"))));
+}
+// The picture beside the form: one gateway, many models.
+function river() {
+  const svg = $("river");
+  if (svg.firstChild) return;
+  svg.setAttribute("class", "draw");
+  const ends = [["Cache", "answered for free", ["#0f9d74", "#9bd13c"], 40], ["Groq", "", COOL[0], 74], ["Google", "", COOL[1], 48], ["OpenRouter", "steps in if others fail", ["#ff9a3d", "#ff5c8a"], 22]];
+  let a = 138;
+  ends.forEach(([name, note, colors, w], i) => {
+    const y = 62 + i * 108;
+    ribbon(svg, "rv" + i, colors, 250, a, a + w, 470, y - w / 2.6, y + w / 2.6, 4);
+    svg.append(shape("text", { x: 484, y: note ? y : y + 5 }, name)); if (note) svg.append(shape("text", { x: 484, y: y + 18, class: "s" }, note));
+    a += w + 1;
+  });
+  for (let i = 0; i < 5; i++) ribbon(svg, "ri" + i, ["#d6d6de", "#8a8a94"], 20, 60 + i * 84, 64 + i * 84, 176, 206 + i * 10, 210 + i * 10, 1);
+  svg.append(shape("text", { x: 20, y: 32 }, "Every team's app"), shape("rect", { x: 172, y: 130, width: 82, height: 198, rx: 20, fill: "var(--main)" }), shape("text", { x: 213, y: 234, "text-anchor": "middle", style: "fill:var(--on-main)" }, "Gateway"));
+}
+addEventListener("DOMContentLoaded", () => boot().catch(() => signedOut()));

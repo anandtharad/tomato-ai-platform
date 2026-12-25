@@ -4,22 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tomato AI Platform</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 6c6-2 10 1 10 7 0 5-4 9-10 9S2 18 2 13c0-6 4-9 10-7Z' fill='%23d5321f'/%3E%3Cpath d='M12 7c-1-2-3-3-5-3 2-1 4-1 5 0 0-1 1-3 3-3 0 1-1 2-2 3 2-1 4 0 5 1-2 0-4 0-6 2Z' fill='%2312966a'/%3E%3C/svg%3E">
-<link rel="preload" href="figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 6.500c6-2 10 1 10 7 0 5-4 8.500-10 8.500S2 18.500 2 13.500c0-6 4-9 10-7Z' fill='%23111113'/%3E%3Cpath d='M12 6.500c0-2 1-3.500 3-4M12 6.500C10.500 4.500 8.500 3.800 6.500 4.200' fill='none' stroke='%232fbf71' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preload" href="anek.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="out">
+<main id="login" hidden>
+  <form id="signin" autocomplete="on">
+    <span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.500c6-2 10 1 10 7 0 5-4 8.500-10 8.500S2 18.500 2 13.500c0-6 4-9 10-7Z" fill="currentColor"/><path d="M12 6.500c0-2 1-3.500 3-4M12 6.500C10.500 4.500 8.500 3.800 6.500 4.200" fill="none" stroke="#2fbf71" stroke-width="2" stroke-linecap="round"/></svg>Tomato</span>
+    <h1>Sign in to the AI platform</h1>
+    <label class="stack"><span>Email</span><input id="in-email" name="email" autocomplete="username" required autofocus></label>
+    <label class="stack"><span>Password</span><input id="in-pass" name="password" type="password" autocomplete="current-password" required></label>
+    <button class="act main" id="in-go">Sign in</button>
+    <p class="oops" id="in-oops" role="alert" hidden></p>
+    <p>With the platform password, sign in as <b>admin</b>. Otherwise use the account an admin made for you.</p>
+  </form>
+  <figure aria-hidden="true"><svg id="river" viewBox="0 0 620 460"></svg></figure>
+</main>
 <aside>
-  <a class="brand" href="#overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c6-2 10 1 10 7 0 5-4 9-10 9S2 18 2 13c0-6 4-9 10-7Z" fill="#fff"/><path d="M12 7.5c-1-2-3-3-5.500-3 2-1.500 4.500-1.500 5.500-.5 0-1.500 1-3 3-3 0 1-1 2-2 3 2-1 4.500 0 5.500 1-2 0-4.500 0-6.500 2.500Z" fill="#0c3b2a"/></svg>Tomato<span>AI Platform</span></a>
+  <a class="brand" href="#overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.500c6-2 10 1 10 7 0 5-4 8.500-10 8.500S2 18.500 2 13.500c0-6 4-9 10-7Z" fill="currentColor"/><path d="M12 6.500c0-2 1-3.500 3-4M12 6.500C10.500 4.500 8.500 3.800 6.500 4.200" fill="none" stroke="#2fbf71" stroke-width="2" stroke-linecap="round"/></svg>Tomato</a>
   <nav aria-label="Main">
-    <a href="#overview"><svg viewBox="0 0 20 20"><path d="M3 11h4v6H3zM8 3h4v14H8zM13 8h4v9h-4z"/></svg>Overview</a>
-    <a href="#traces"><svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h9"/></svg>Requests</a>
-    <a href="#teams"><svg viewBox="0 0 20 20"><circle cx="7" cy="7" r="3"/><path d="M2 17c0-3 2-5 5-5s5 2 5 5M13 4a3 3 0 0 1 0 6M15 12c2 .5 3 2 3 5"/></svg>Teams</a>
-    <a href="#prompts"><svg viewBox="0 0 20 20"><path d="M3 4h14v10H9l-4 3v-3H3z"/></svg>Prompts</a>
-    <a href="#evals"><svg viewBox="0 0 20 20"><path d="m3 10 4 4L17 5"/></svg>Evals</a>
-    <a href="#experiments"><svg viewBox="0 0 20 20"><path d="M8 3h4M9 3v5l-5 8h12l-5-8V3"/></svg>Experiments</a>
+    <a href="#overview" data-area="overview"><svg viewBox="0 0 20 20"><path d="M3 11h4v6H3zM8 3h4v14H8zM13 8h4v9h-4z"/></svg>Overview</a>
+    <a href="#traces" data-area="traces"><svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h9"/></svg>Requests</a>
+    <a href="#teams" data-area="teams"><svg viewBox="0 0 20 20"><circle cx="7" cy="7" r="3"/><path d="M2 17c0-3 2-5 5-5s5 2 5 5M13 4a3 3 0 0 1 0 6M15 12c2 .5 3 2 3 5"/></svg>Teams</a>
+    <a href="#prompts" data-area="prompts"><svg viewBox="0 0 20 20"><path d="M3 4h14v10H9l-4 3v-3H3z"/></svg>Prompts</a>
+    <a href="#evals" data-area="runs"><svg viewBox="0 0 20 20"><path d="m3 10 4 4L17 5"/></svg>Evals</a>
+    <a href="#experiments" data-area="experiments"><svg viewBox="0 0 20 20"><path d="M8 3h4M9 3v5l-5 8h12l-5-8V3"/></svg>Experiments</a>
+    <a href="#mcp" data-area="mcp"><svg viewBox="0 0 20 20"><path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0zM10 15v3"/></svg>Assistants</a>
+    <a href="#people" data-area="people"><svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3.200"/><path d="M4 17c0-3.500 2.500-5.500 6-5.500s6 2 6 5.500"/></svg>People</a>
   </nav>
-  <span id="fresh" role="status"></span>
+  <div class="me"><span id="fresh" role="status"></span><b id="me-name"></b><span id="me-role"></span><div><button type="button" id="pw">Password</button><button type="button" id="out">Sign out</button></div></div>
 </aside>
 <div class="page">
 <p id="error" role="alert" hidden></p>
@@ -63,11 +77,15 @@
 <main id="run" hidden></main>
 <main id="experiments" hidden></main>
 <main id="experiment" hidden></main>
+<main id="people" hidden></main>
+<main id="mcp" hidden></main>
 </div>
 <div id="tip" role="tooltip" hidden></div>
 <script src="app.js"></script>
 <script src="registry.js"></script>
 <script src="teams.js"></script>
 <script src="experiments.js"></script>
+<script src="people.js"></script>
+<script src="mcp.js"></script>
 </body>
 </html>

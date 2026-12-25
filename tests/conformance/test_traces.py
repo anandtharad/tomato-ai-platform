@@ -32,7 +32,7 @@ def wait_for(path, ready, seconds=10):
 
 
 def test_password_is_required():
-    assert http("GET", "/dashboard/")[0] == 401 and api("", "wrong")[0] == 401 and api("api/overview", "")[0] == 401
+    assert http("GET", "/dashboard/api/traces")[0] == 401 and api("api/overview", "wrong")[0] == 401 and api("api/overview", "")[0] == 401
     assert api("")[0] == 200
 
 

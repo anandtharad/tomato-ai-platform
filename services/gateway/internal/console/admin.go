@@ -30,12 +30,6 @@ func (p problem) Error() string { return string(p) }
 func (c *Console) admin(mux *http.ServeMux) {
 	handle := func(pattern string, f func(context.Context, *http.Request) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			// The browser sends the password by itself, so other sites must not
-			// be able to make it act.
-			if site := r.Header.Get("Sec-Fetch-Site"); r.Method != http.MethodGet && site != "" && site != "same-origin" {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
 			v, err := f(r.Context(), r)
 			var p problem
 			if errors.As(err, &p) {
@@ -47,6 +41,7 @@ func (c *Console) admin(mux *http.ServeMux) {
 			reply(w, v, err)
 		})
 	}
+	c.authRoutes(mux, handle)
 	c.teamRoutes(handle)
 	c.experimentRoutes(handle)
 	handle("GET /dashboard/api/prompts", c.listPrompts)
@@ -99,7 +94,7 @@ func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	moves, err := c.rows(ctx, "SELECT label, from_version, to_version, reason, run_id::text, forced, moved_at FROM prompt_moves WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
+	moves, err := c.rows(ctx, "SELECT label, from_version, to_version, reason, run_id::text, forced, moved_at, who FROM prompt_moves WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
 	return map[string]any{"slug": slug, "versions": versions, "labels": labels, "moves": moves}, err
 }
 
@@ -159,7 +154,7 @@ func move(ctx context.Context, tx pgx.Tx, slug, label string, to int, reason, ru
 		ON CONFLICT (slug, label) DO UPDATE SET version = $3, moved_at = now()`, slug, label, to); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, "INSERT INTO prompt_moves (slug, label, from_version, to_version, reason, run_id, forced) VALUES ($1,$2,$3,$4,$5,$6::uuid,$7)", slug, label, from, to, reason, run, forced)
+	_, err := tx.Exec(ctx, "INSERT INTO prompt_moves (slug, label, from_version, to_version, reason, run_id, forced, who) VALUES ($1,$2,$3,$4,$5,$6::uuid,$7,$8)", slug, label, from, to, reason, run, forced, who(ctx).Name)
 	return err
 }
 

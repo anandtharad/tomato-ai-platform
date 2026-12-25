@@ -52,7 +52,7 @@ async function teamsPage() {
     openForm("New team", "Comes with its first key, which works straight away.", teamForm({ name: "", policy: "cheapest", budget_inr: 500, token_budget: null, hard_stop: true, strict_pii: false, cache: true, cache_threshold: 0.9, cache_ttl_seconds: 3600, blocked_topics: [] },
       async (v) => { const made = await get("teams", { body: v }); fresh = { team: made.id, key: made.api_key }; location.hash = "team-" + made.id; }, { node: field("Requests a minute", rpm, "For the first key"), value: () => ({ rpm: Number(rpm.value) }) }));
   };
-  $("teams-page").replaceChildren(head("Teams", "Who may use the platform, how much they may spend, and how their requests are routed.", act("New team", make, "main")),
+  $("teams-page").replaceChildren(head("Teams", "Who may use the platform, how much they may spend, and how their requests are routed.", only("teams", () => act("New team", make, "main"))),
     el("div", {}, el("div", { class: "row", style: "margin:0 0 14px" }, find, el("span", { class: "muted", id: "team-note" }, note)), el("div", { class: "scroll", id: "team-list" }, t)));
 }
 
@@ -62,15 +62,15 @@ async function teamPage(id) {
   table(keys, [["Key"], ["State"], ["Requests a minute"], ["Created"], ["Last used"], [""]], t.keys.map((k) => {
     const rpm = el("input", { type: "number", min: 1, value: k.rpm, size: "8", "aria-label": "Requests a minute" });
     return el("tr", {}, el("td", {}, el("code", {}, `tmt_live_${k.key_id}_…`)), el("td", {}, el("span", { class: "state " + (k.disabled_at ? "idle" : "") }, k.disabled_at ? "Off" : "Working")),
-      el("td", {}, el("div", { class: "row tight" }, rpm, act("Set", () => put(k.key_id, { rpm: Number(rpm.value) })))), el("td", {}, day(k.created_at)), el("td", {}, k.last_used ? day(k.last_used) : el("span", { class: "muted" }, "Not in the last 14 days")),
-      el("td", {}, k.disabled_at ? act("Turn on", () => put(k.key_id, { enabled: true })) : act("Turn off", async () => { if (confirm("Turn this key off? Anything using it stops working at once.")) await put(k.key_id, { enabled: false }); })));
+      el("td", {}, !can("teams") ? count(k.rpm) : el("div", { class: "row tight" }, rpm, act("Set", () => put(k.key_id, { rpm: Number(rpm.value) })))), el("td", {}, day(k.created_at)), el("td", {}, k.last_used ? day(k.last_used) : el("span", { class: "muted" }, "Not in the last 14 days")),
+      el("td", {}, !can("teams") ? null : k.disabled_at ? act("Turn on", () => put(k.key_id, { enabled: true })) : act("Turn off", async () => { if (confirm("Turn this key off? Anything using it stops working at once.")) await put(k.key_id, { enabled: false }); })));
   }), "This team has no keys.");
-  table(log, [["When"], ["Change"]], t.changes.map((x) => el("tr", {}, el("td", {}, day(x.changed_at)), el("td", { class: "wrap" }, x.change))), "No changes yet.");
+  table(log, [["When"], ["Who"], ["Change"]], t.changes.map((x) => el("tr", {}, el("td", {}, day(x.changed_at)), el("td", {}, x.who || "–"), el("td", { class: "wrap" }, x.change))), "No changes yet.");
   const rpm = el("input", { type: "number", min: 1, value: 60, size: "8" });
-  $("team").replaceChildren(...[el("a", { href: "#teams", class: "back" }, "← All teams"), head(t.name, `${POLICY[t.policy]} model first. ${t.cache ? "Reuses answers to repeated questions." : "Never reuses answers."}`, act("Change settings", () => openForm("Settings for " + t.name, "Changes reach every gateway within a second.", teamForm(t, async (v) => { await get("teams/" + id, { method: "PUT", body: v }); closeForm(); await refresh(); })), "main")), freshKey(id),
+  $("team").replaceChildren(...[el("a", { href: "#teams", class: "back" }, "← All teams"), head(t.name, `${POLICY[t.policy]} model first. ${t.cache ? "Reuses answers to repeated questions." : "Never reuses answers."}`, only("teams", () => act("Change settings", () => openForm("Settings for " + t.name, "Changes reach every gateway within a second.", teamForm(t, async (v) => { await get("teams/" + id, { method: "PUT", body: v }); closeForm(); await refresh(); })), "main"))), freshKey(id),
     el("section", { class: "card" }, el("h2", {}, "This month"), el("dl", { class: "facts" }, el("div", {}, el("dt", {}, "Spend"), el("dd", {}, budgetBar(t))), el("div", {}, el("dt", {}, "Tokens"), el("dd", {}, count(t.month_tokens) + (t.token_budget === null ? "" : " of " + count(t.token_budget)))),
       el("div", {}, el("dt", {}, "Starts again"), el("dd", {}, t.resets_at ? day(t.resets_at) : "–"))), el("p", { style: "margin:14px 0 0" }, el("a", { href: "#traces", onclick: () => { $("f-q").value = t.name; } }, "See this team's requests"))),
-    el("section", {}, el("h2", {}, "Keys"), el("div", { class: "scroll" }, keys), el("div", { class: "row" }, el("label", {}, "Requests a minute ", rpm), act("Create a key", async () => { const k = await get(`teams/${id}/keys`, { body: { rpm: Number(rpm.value) } }); fresh = { team: id, key: k.api_key }; await refresh(); }))),
+    el("section", {}, el("h2", {}, "Keys"), el("div", { class: "scroll" }, keys), !can("teams") ? null : el("div", { class: "row" }, el("label", {}, "Requests a minute ", rpm), act("Create a key", async () => { const k = await get(`teams/${id}/keys`, { body: { rpm: Number(rpm.value) } }); fresh = { team: id, key: k.api_key }; await refresh(); }))),
     el("section", {}, el("h2", {}, "What changed"), el("div", { class: "scroll" }, log))].filter(Boolean));
 }
 
