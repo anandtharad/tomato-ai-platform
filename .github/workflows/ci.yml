@@ -23,10 +23,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r tests/conformance/requirements.txt
-      - run: make env mock
+      - run: make env mock-strict
       - run: python -m pytest -q -n 4 tests/conformance/test_contract.py
         env: {BASE_URL: "http://localhost"}
-      - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_guardrails.py
-        env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090"}
+      - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_guardrails.py tests/conformance/test_strict.py
+        env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090", STRICT: "1"}
       - if: failure()
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.mock.yml logs --tail 200

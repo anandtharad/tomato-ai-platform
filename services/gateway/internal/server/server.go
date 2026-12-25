@@ -20,6 +20,7 @@ import (
 
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/llm"
+	"tomato/gateway/internal/pii"
 	"tomato/gateway/internal/provider"
 	"tomato/gateway/internal/route"
 	"tomato/gateway/internal/store"
@@ -43,6 +44,7 @@ type Server struct {
 	Router   *route.Router
 	Client   *provider.Client
 	Recorder *trace.Recorder
+	PIIModel *pii.Model // nil when no guard service is configured
 
 	slots    chan struct{}
 	retrying chan struct{} // retry budget: a tenth of capacity
@@ -154,7 +156,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		status, redisState = 503, "down"
 	}
 	writeJSON(w, status, map[string]any{"redis": redisState, "upstream": upstream,
-		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version()})
+		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": s.PIIModel != nil})
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +205,7 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		BlockedTopics []string `json:"blocked_topics"`
 		TokenBudget   *int64   `json:"token_budget"`
 		Policy        string   `json:"policy"`
+		PII           string   `json:"pii"`
 	}
 	bad := func(param, msg string) { fail(w, apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}) }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -238,6 +241,11 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		t.Policy = in.Policy
 	}
+	if in.PII != "" && in.PII != "standard" && in.PII != "strict" {
+		bad("pii", "pii must be standard or strict.")
+		return
+	}
+	t.PIIStrict = in.PII == "strict"
 	if len(t.BlockedTopics) > 50 {
 		bad("blocked_topics", "at most 50 blocked topics are allowed.")
 		return

@@ -14,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"tomato/gateway/internal/limits"
+	"tomato/gateway/internal/pii"
 	"tomato/gateway/internal/provider"
 	"tomato/gateway/internal/route"
 	"tomato/gateway/internal/server"
@@ -94,6 +95,10 @@ func run() error {
 		Store: st, Limits: &limits.Limiter{Redis: rdb, GlobalCap: globalCap, Now: time.Now},
 		Router: route.New(catalog, time.Now), Client: provider.NewClient(), Recorder: recorder,
 	})
+
+	if u := os.Getenv("GUARD_URL"); u != "" {
+		s.PIIModel = pii.NewModel(u)
+	}
 
 	api := &http.Server{Addr: env("LISTEN_ADDR", ":"+env("PORT", "8080")), Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	metrics := &http.Server{Addr: env("METRICS_ADDR", ":9090"), Handler: s.Metrics(), ReadHeaderTimeout: 5 * time.Second}

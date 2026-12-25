@@ -105,6 +105,8 @@ type Extension struct {
 	// RestorePII puts real values back into the reply; by default the caller
 	// sees placeholders too.
 	RestorePII bool `json:"restore_pii"`
+	// PII set to "strict" also hides names, addresses and the like.
+	PII string `json:"pii"`
 }
 
 type Request struct {

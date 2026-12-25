@@ -88,6 +88,15 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	// Everything after this line, traces included, sees placeholders only.
 	vault := pii.NewVault()
+	if key.Team.PIIStrict || (req.Tomato != nil && req.Tomato.PII == "strict") {
+		found, err := s.modelPII(r.Context(), &req)
+		if err != nil {
+			slog.Error("strict PII check failed", "request_id", id, "err", err)
+			reject(apiErr{503, "server_error", "pii_check_unavailable", "Strict PII checking is unavailable, so the request was not sent.", "", 2 * time.Second})
+			return
+		}
+		vault.Add(found)
+	}
 	if err := vault.RedactRequest(&req); err != nil {
 		reject(apiErr{400, "invalid_request_error", "invalid_value", "messages could not be read", "messages", 0})
 		return
