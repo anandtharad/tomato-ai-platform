@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"tomato/gateway/internal/store"
 	"tomato/gateway/internal/trace"
 )
 
@@ -34,16 +36,22 @@ type Console struct {
 	Pool     *pgxpool.Pool
 	Redis    redis.UniversalClient
 	Password string
+	Store    *store.Store
+	Gateway  string // where evals send their requests
 }
 
 // New prepares the trace tables. The dashboard shows prompts, so it must have a
 // password worth the name.
-func New(ctx context.Context, pool *pgxpool.Pool, r redis.UniversalClient, password string) (*Console, error) {
+func New(ctx context.Context, st *store.Store, r redis.UniversalClient, password, gateway string) (*Console, error) {
 	if len(password) < 12 {
 		return nil, errors.New("CONSOLE_PASSWORD must be at least 12 characters")
 	}
-	_, err := pool.Exec(ctx, "BEGIN; SELECT pg_advisory_xact_lock(7062); "+schema+"; COMMIT;")
-	return &Console{Pool: pool, Redis: r, Password: password}, err
+	c := &Console{Pool: st.Pool(), Redis: r, Password: password, Store: st, Gateway: gateway}
+	_, err := c.Pool.Exec(ctx, "BEGIN; SELECT pg_advisory_xact_lock(7062); "+schema+"; COMMIT;")
+	if err != nil {
+		return nil, err
+	}
+	return c, c.seed(ctx)
 }
 
 // Ingest moves traces from the stream to Postgres until ctx ends. An entry
@@ -94,6 +102,15 @@ func (c *Console) Ingest(ctx context.Context) {
 	}
 }
 
+// Run does the console's background work until ctx ends.
+func (c *Console) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); c.Ingest(ctx) }()
+	go func() { defer wg.Done(); c.RunEvals(ctx) }()
+	wg.Wait()
+}
+
 func (c *Console) pause(ctx context.Context, msg string, err error) {
 	if ctx.Err() != nil {
 		return
@@ -107,8 +124,8 @@ func (c *Console) pause(ctx context.Context, msg string, err error) {
 
 const insert = `INSERT INTO traces (request_id, ts, team_id, team, key_id, conversation_id, policy, requested_model, provider, model, status, error_type,
  stream, tools, partial, prompt_tokens, completion_tokens, cached_tokens, usage_estimated, cost_micro, latency_ms, ttft_ms, overhead_us, fallbacks,
- attempts, breaker_skipped, chaos, config_version, pii, schema_repaired, input, output)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
+ attempts, breaker_skipped, chaos, config_version, pii, schema_repaired, input, output, prompt)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)
  ON CONFLICT (request_id) DO NOTHING`
 
 func args(r *trace.Record) []any {
@@ -125,7 +142,7 @@ func args(r *trace.Record) []any {
 	}
 	return []any{r.RequestID, r.Time, r.TeamID, r.Team, r.KeyID, t(r.ConversationID), r.Policy, t(r.RequestedModel), r.Provider, r.Model, r.Status, r.ErrorType,
 		r.Stream, r.Tools, r.Partial, r.PromptTokens, r.CompletionTokens, r.CachedTokens, r.UsageEstimated, r.CostMicroINR, r.LatencyMs, r.TTFTMs, r.OverheadUs, r.Fallbacks,
-		attempts, skipped, t(r.Chaos), r.ConfigVersion, found, r.SchemaRepaired, t(r.Input), t(r.Output)}
+		attempts, skipped, t(r.Chaos), r.ConfigVersion, found, r.SchemaRepaired, t(r.Input), t(r.Output), r.Prompt}
 }
 
 func (c *Console) store(ctx context.Context, msgs []redis.XMessage) error {

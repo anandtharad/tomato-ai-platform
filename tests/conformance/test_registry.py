@@ -1,0 +1,154 @@
+"""Prompt registry, evals and promotion. Needs CONSOLE_PASSWORD and mockllm."""
+import base64
+import json
+import os
+import time
+import uuid
+
+import openai
+import pytest
+
+from conftest import client, http, new_team
+
+MOCK, PASSWORD = os.environ.get("MOCK_URL"), os.environ.get("CONSOLE_PASSWORD")
+pytestmark = pytest.mark.skipif(not (MOCK and PASSWORD), reason="CONSOLE_PASSWORD not set")
+AUTH = {"Authorization": "Basic " + base64.b64encode(f"x:{PASSWORD}".encode()).decode()}
+
+
+def api(method, path, body=None, ok=True, **headers):
+    status, _, text = http(method, "/dashboard/api/" + path, body, {**AUTH, **headers})
+    assert not ok or status == 200, text
+    return json.loads(text) if text else status
+
+
+def add(slug, text, variables=None, **kw):
+    return api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": text}], "variables": variables or {}, **kw})["version"]
+
+
+@pytest.fixture(scope="module")
+def ai():
+    return client(new_team(rpm=5000))
+
+
+@pytest.fixture
+def slug():
+    return "t_" + uuid.uuid4().hex[:8]
+
+
+def use(ai, slug, **ref):
+    r = ai.chat.completions.with_raw_response.create(model="auto", messages=[], extra_body={"tomato": {"prompt": {"slug": slug, **ref}}})
+    return r.headers["x-tomato-prompt"], r.parse().choices[0].message.content
+
+
+def test_render_labels_and_pins(ai, slug):
+    assert add(slug, "ECHO one {{name}} {{n}}", {"name": "string", "n": "number"}) == 1
+    v = {"name": "Asha", "n": 2}
+    assert use(ai, slug, variables=v) == (f"{slug}@1 (production)", "one Asha 2")
+    assert add(slug, "ECHO two {{name}} {{n}}", {"name": "string", "n": "number"}) == 2
+    assert use(ai, slug, variables=v)[1] == "one Asha 2"  # saved, not live
+    assert use(ai, slug, version=2, variables=v) == (f"{slug}@2", "two Asha 2")
+    api("POST", f"prompts/{slug}/labels/staging", {"version": 2})
+    assert use(ai, slug, label="staging", variables=v)[1] == "two Asha 2"
+
+
+@pytest.mark.parametrize("ref,msg", [({"variables": {}}, "missing"), ({"variables": {"name": 5}}, "must be a string"), ({"variables": {"name": "a", "z": 1}}, "unknown variable"),
+                                     ({"version": 9, "variables": {"name": "a"}}, "no version 9"), ({"label": "nope", "variables": {"name": "a"}}, "labelled")])
+def test_bad_references_are_explained(ai, ref, msg):
+    s = "t_fixed_errors"
+    if not any(p["slug"] == s for p in api("GET", "prompts")):
+        add(s, "Hi {{name}}", {"name": "string"})
+    with pytest.raises(openai.BadRequestError, match=msg):
+        use(ai, s, **ref)
+
+
+def test_variables_are_redacted_too(ai, slug):
+    add(slug, "ECHO call {{phone}}", {"phone": "string"})
+    assert use(ai, slug, variables={"phone": "9876543210"})[1] == "call [PHONE_1]"
+
+
+def test_bad_prompts_are_refused(slug):
+    out = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "{{x}}"}], "variables": {}}, ok=False)
+    assert "not in the list of variables" in out["error"]
+
+
+def test_going_live_reaches_every_gateway_within_a_second(ai, slug):
+    add(slug, "ECHO old")
+    add(slug, "ECHO new")
+    assert "Run an eval" in api("POST", f"prompts/{slug}/labels/production", {"version": 2}, ok=False)["error"]
+    assert "Say why" in api("POST", f"prompts/{slug}/labels/production", {"version": 2, "force": True}, ok=False)["error"]
+    api("POST", f"prompts/{slug}/labels/production", {"version": 2, "force": True, "reason": "test"})
+    start = time.time()
+    streak = 0
+    while streak < 10:  # requests alternate between the replicas
+        streak = streak + 1 if use(ai, slug)[1] == "new" else 0
+        assert time.time() - start < 1.5
+    api("POST", f"prompts/{slug}/labels/production", {"version": 1, "reason": "roll back"})
+    time.sleep(0.5)
+    assert {use(ai, slug)[1] for _ in range(6)} == {"old"}
+    moves = api("GET", f"prompts/{slug}")["moves"]
+    assert [(m["from_version"], m["to_version"], m["forced"]) for m in moves] == [(2, 1, False), (1, 2, True), (None, 1, False)]
+
+
+def test_other_sites_cannot_act(slug):
+    status, _, _ = http("POST", f"/dashboard/api/prompts/{slug}/versions", {"messages": [{"role": "user", "content": "x"}], "variables": {}}, {**AUTH, "Sec-Fetch-Site": "cross-site"})
+    assert status == 403
+
+
+def finish(run, seconds=40):
+    end = time.time() + seconds
+    while True:
+        r = api("GET", "runs/" + run)
+        if r["status"] not in ("queued", "running"):
+            return r
+        assert time.time() < end, r["status"]
+        time.sleep(0.3)
+
+
+def test_eval_compares_and_gates(ai, slug):
+    # Version 1 answers with the wrong word on half the cases; version 2 is always right.
+    add(slug, "ECHO {{first}}", {"first": "string"})
+    add(slug, "ECHO right {{first}}", {"first": "string"})
+    add(slug, "ECHO wrong {{first}}", {"first": "string"})
+    api("PUT", f"datasets/{slug}", [{"variables": {"first": "right" if i % 2 else "other"}, "expected": "right"} for i in range(16)])
+    models = ["gpt-6-luna", "openai/gpt-oss-20b"]
+    run = api("POST", "runs", {"slug": slug, "versions": [1, 2, 3], "models": models, "dataset": slug})["id"]
+    r = finish(run)
+    assert r["status"] == "done", r["error"]
+    acc = {(c["version"], c["model"]): c["accuracy"] for c in r["summary"]["cells"]}
+    assert acc == {(1, m): 0.5 for m in models} | {(2, m): 1 for m in models} | {(3, m): 0.5 for m in models}
+    assert all(c["p95_ms"] > 0 and c["cost_per_1000"] > 0 and not c["errors"] for c in r["summary"]["cells"])
+    two = r["summary"]["compares"][0]
+    assert (two["better"], two["worse"], two["pairs"]) == (16, 0, 32) and two["p_better"] > 0.99 and two["low"] > 0
+    assert r["gates"]["2"] == "" and "too weak" in r["gates"]["3"]
+    assert "too weak" in api("POST", f"prompts/{slug}/labels/production", {"version": 3, "run_id": run}, ok=False)["error"]
+    api("POST", f"prompts/{slug}/labels/production", {"version": 2, "run_id": run})
+    assert api("GET", f"prompts/{slug}")["moves"][0]["run_id"] == run
+    # Every call is a trace of the evals team, on exactly the model asked for.
+    x = r["results"][0]
+    for _ in range(20):
+        t = api("GET", "traces/" + x["request_id"], ok=False)
+        if "team" in t:
+            break
+        time.sleep(0.2)
+    assert t["team"] == "evals" and t["model"] == x["model"] and t["prompt"].startswith(slug + "@")
+
+
+def test_an_outage_is_not_a_wrong_answer(slug):
+    add(slug, "ECHO right")
+    add(slug, "ECHO right!")
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": "right"}] * 2)
+    http("POST", "/_mode", {"provider": "together", "mode": "401"}, base=MOCK)
+    try:
+        run = api("POST", "runs", {"slug": slug, "versions": [1, 2], "models": ["MiniMaxAI/MiniMax-M3.1-Flash"], "dataset": slug})["id"]
+        time.sleep(3)
+        api("POST", f"runs/{run}/cancel", {})
+        assert finish(run)["status"] == "cancelled"
+        http("POST", "/_mode", {"provider": "together", "mode": "ok"}, base=MOCK)
+        assert not [x for x in api("GET", "runs/" + run)["results"] if x["error"] == "" and not x["correct"]]
+    finally:
+        http("POST", "/_mode", {"provider": "*"}, base=MOCK)
+
+
+def test_the_example_is_there():
+    p = api("GET", "prompts/refund_triage")
+    assert len(p["versions"]) >= 2 and any(d["name"] == "refund_cases" and d["size"] == 20 for d in api("GET", "datasets"))

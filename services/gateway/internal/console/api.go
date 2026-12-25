@@ -30,6 +30,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /dashboard/api/overview", c.overview)
 	mux.HandleFunc("GET /dashboard/api/traces", c.traces)
 	mux.HandleFunc("GET /dashboard/api/traces/{id}", c.trace)
+	c.admin(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
@@ -161,7 +162,7 @@ func (c *Console) queue(ctx context.Context) map[string]any {
 }
 
 const summary = `request_id, ts, team, conversation_id, policy, requested_model, provider, model, status, error_type, stream, tools, partial, schema_repaired,
- prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii`
+ prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt`
 
 func (c *Console) traces(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

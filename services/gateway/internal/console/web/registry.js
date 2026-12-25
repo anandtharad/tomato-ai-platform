@@ -1,0 +1,162 @@
+"use strict";
+// Prompts and evals. Shares helpers with app.js.
+
+const act = (label, fn, cls) => el("button", { type: "button", class: "act " + (cls || ""), onclick: async (e) => {
+  const b = e.currentTarget; b.disabled = true;
+  try { await fn(); $("error").hidden = true; } catch (err) { fail(err); }
+  b.disabled = false;
+} }, label);
+const day = (d) => new Date(d).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+// ── prompts ──
+async function prompts() {
+  const rows = await get("prompts");
+  const t = el("table");
+  table(t, [["Prompt"], ["Live version"], ["Latest version"], ["Used in 24 h", 1], ["Last changed"]], rows.map((p) => el("tr", {},
+    el("td", {}, el("a", { href: "#prompt-" + p.slug }, p.slug)), el("td", {}, p.labels.production ? "Version " + p.labels.production : "None"),
+    el("td", {}, "Version " + p.latest, p.latest > (p.labels.production || 0) ? el("span", { class: "muted" }, ", not live") : null), num(count(p.used)), el("td", {}, day(p.changed)))), "No prompts yet.");
+  const slug = el("input", { "aria-label": "Name", placeholder: "e.g. menu_writer", size: "24" });
+  $("prompts").replaceChildren(
+    el("section", {}, el("h2", {}, "Prompts"), el("p", { class: "sub" }, "Teams ask for a prompt by name and get whichever version is live. Going live takes effect at once, with nothing to deploy."), el("div", { class: "scroll" }, t)),
+    el("section", {}, el("h2", {}, "New prompt"), el("p", { class: "sub" }, "The first version goes live straight away."), el("div", { class: "row" }, slug), editor(null, (v) => save(slug.value.trim(), v))));
+}
+async function save(slug, v) {
+  if (!slug) throw new Error("Give the prompt a name.");
+  await get(`prompts/${encodeURIComponent(slug)}/versions`, { body: v });
+  if (location.hash === "#prompt-" + slug) await refresh(); else location.hash = "prompt-" + slug;
+}
+
+const SLOT = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+function editor(from, submit) {
+  const b = from ? from.body : { messages: [{ role: "system", content: "" }, { role: "user", content: "" }], variables: {} };
+  const kinds = { ...b.variables };
+  const boxes = b.messages.map((m) => ({ role: m.role, box: el("textarea", { rows: Math.min(14, 2 + m.content.split("\n").length), "aria-label": m.role + " message" }) }));
+  boxes.forEach((x, i) => (x.box.value = b.messages[i].content));
+  const vars = el("div", { class: "row" });
+  const found = () => [...new Set(boxes.flatMap((x) => [...x.box.value.matchAll(SLOT)].map((m) => m[1])))];
+  const draw = () => vars.replaceChildren(...(found().length ? found().map((n) => {
+    const s = el("select", { "aria-label": "Type of " + n }, ["string", "number", "boolean"].map((k) => el("option", { value: k }, { string: "text", number: "number", boolean: "yes or no" }[k])));
+    s.value = kinds[n] || "string"; kinds[n] = s.value;
+    s.addEventListener("change", () => (kinds[n] = s.value));
+    return el("label", {}, n, " ", s);
+  }) : [el("span", { class: "muted" }, "Write {{name}} in a message to add a variable.")]));
+  boxes.forEach((x) => x.box.addEventListener("input", draw)); draw();
+  const note = el("input", { "aria-label": "What changed", placeholder: "What changed and why", size: "44" });
+  return el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, boxes.map((x) => el("label", { class: "stack" }, el("span", {}, x.role), x.box)), el("div", { class: "stack" }, el("span", {}, "variables"), vars),
+    el("div", { class: "row" }, note, act("Save version", () => submit({ ...b, messages: boxes.filter((x) => x.box.value.trim()).map((x) => ({ role: x.role, content: x.box.value })), variables: Object.fromEntries(found().map((n) => [n, kinds[n] || "string"])), note: note.value }), "main")));
+}
+
+// A line diff: the longest common run of lines stays, the rest was added or removed.
+function diff(a, b) {
+  const A = a.split("\n"), B = b.split("\n"), L = Array.from({ length: A.length + 1 }, () => new Array(B.length + 1).fill(0));
+  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < A.length || j < B.length; ) {
+    if (i < A.length && j < B.length && A[i] === B[j]) { out.push([" ", A[i++]]); j++; }
+    else if (i < A.length && (j >= B.length || L[i + 1][j] >= L[i][j + 1])) out.push(["-", A[i++]]);
+    else out.push(["+", B[j++]]);
+  }
+  return el("pre", { class: "diff" }, out.map(([k, t]) => el("span", { class: k === "+" ? "add" : k === "-" ? "del" : "" }, k + " " + t + "\n")));
+}
+const flat = (v) => v.body.messages.map((m) => `[${m.role}]\n${m.content}`).join("\n\n");
+
+async function promptPage(slug) {
+  const p = await get("prompts/" + encodeURIComponent(slug)), live = p.labels.find((l) => l.label === "production")?.version || 0;
+  const versions = p.versions.map((v, i) => {
+    const prev = p.versions[i + 1];
+    const tag = v.version === live ? el("span", { class: "state" }, "Live") : el("span", { class: "muted" }, v.version > live ? "Not live" : "Replaced");
+    const why = el("input", { "aria-label": "Reason", placeholder: "Reason", size: "30" });
+    const go = v.version === live ? null : v.version < live
+      ? el("div", { class: "row" }, why, act("Roll back to version " + v.version, async () => { await get(`prompts/${slug}/labels/production`, { body: { version: v.version, reason: why.value } }); await refresh(); }))
+      : el("div", { class: "row" }, el("a", { class: "act", href: `#evals`, onclick: () => (draft = { slug, versions: [live, v.version] }) }, `Test against version ${live}`), why,
+        act("Go live without a test", async () => { await get(`prompts/${slug}/labels/production`, { body: { version: v.version, reason: why.value, force: true } }); await refresh(); }));
+    return el("section", {}, el("h2", {}, `Version ${v.version} `, tag), el("p", { class: "sub" }, [day(v.created_at), v.note].filter(Boolean).join(". ")),
+      prev ? diff(flat(prev), flat(v)) : el("pre", { class: "diff" }, el("span", {}, flat(v))), prev ? el("p", { class: "sub" }, `Compared with version ${prev.version}`) : null, go);
+  });
+  const moves = el("table");
+  table(moves, [["When"], ["Change"], ["Reason"], ["Evidence"]], p.moves.map((m) => el("tr", {}, el("td", {}, day(m.moved_at)), el("td", {}, `${m.label === "production" ? "Live" : m.label}: ${m.from_version ? `version ${m.from_version} → ` : ""}version ${m.to_version}`),
+    el("td", { class: "wrap" }, m.reason), el("td", {}, m.run_id ? el("a", { href: "#run-" + m.run_id }, "Eval") : m.forced ? "None, by choice" : "–"))), "No changes yet.");
+  $("prompt").replaceChildren(el("a", { href: "#prompts" }, "← All prompts"), el("h2", { class: "page" }, slug), ...versions,
+    el("section", {}, el("h2", {}, "New version"), el("p", { class: "sub" }, "Starts from the latest version. Saving does not make it live."), editor(p.versions[0], (v) => save(slug, v))),
+    el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)));
+}
+
+// ── evals ──
+let draft = null;
+const STATUS = { queued: ["idle", "Waiting"], running: ["warn", "Running"], done: ["", "Finished"], failed: ["bad", "Failed"], cancelled: ["idle", "Cancelled"] };
+const verdict = (r) => (r.summary?.compares?.length ? r.summary.compares.map((k) => `version ${k.version}: ${k.diff >= 0 ? "+" : "−"}${Math.abs(100 * k.diff).toFixed(0)} points`).join(", ") : "–");
+async function evals() {
+  const [runs, sets, list, over] = await Promise.all([get("runs"), get("datasets"), get("prompts"), get("overview?hours=1")]);
+  const t = el("table");
+  table(t, [["Started"], ["Prompt"], ["Versions"], ["Models"], ["State"], ["Accuracy change"]], runs.map((r) => el("tr", {}, el("td", {}, el("a", { href: "#run-" + r.id }, day(r.created_at))), el("td", {}, r.slug), el("td", {}, r.versions.join(" vs ")),
+    el("td", { class: "wrap" }, r.models.join(", ")), el("td", {}, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1], r.status === "running" ? ` ${r.answered} of ${r.calls}` : "")), el("td", {}, verdict(r)))), "No evals yet.");
+  if ($("eval-form")) { $("eval-runs").replaceChildren(t); return; } // keep a half-filled form through refreshes
+  const slug = el("select", {}, list.map((p) => el("option", { value: p.slug }, p.slug))), set = el("select", {}, sets.map((s) => el("option", { value: s.name }, `${s.name} (${s.size} items)`)));
+  const vers = el("div", { class: "row" }), found = new Map((over.health || []).flatMap((g) => g.models.map((m) => [m.model, m.provider]))), names = [...found.keys()],
+    first = new Set([names[0], names.find((m) => found.get(m) !== found.get(names[0]))]), cost = el("p", { class: "sub" });
+  const models = names.map((m) => el("label", {}, el("input", { type: "checkbox", value: m, ...(first.has(m) ? { checked: "" } : {}) }), " " + m));
+  const picked = (box) => [...box.querySelectorAll("input:checked")].map((x) => x.value), mbox = el("div", { class: "row" }, models);
+  const drawV = () => {
+    const p = list.find((x) => x.slug === slug.value), want = draft?.slug === slug.value ? draft.versions : [p?.labels.production || 1, p?.latest];
+    vers.replaceChildren(...Array.from({ length: p?.latest || 0 }, (_, i) => i + 1).map((v) => el("label", {}, el("input", { type: "checkbox", value: v, ...(want.includes(v) ? { checked: "" } : {}) }), ` Version ${v}${v === p.labels.production ? " (live)" : ""}`)));
+    tally();
+  };
+  const tally = () => { const n = (sets.find((s) => s.name === set.value)?.size || 0) * picked(vers).length * picked(mbox).length; cost.textContent = `${count(n)} model calls. They count against provider quotas and the evals team's budget.`; };
+  if (draft) slug.value = draft.slug;
+  slug.addEventListener("change", drawV);
+  const form = el("form", { id: "eval-form", class: "editor", onsubmit: (e) => e.preventDefault(), onchange: tally }, el("label", { class: "stack" }, el("span", {}, "Prompt"), slug), el("div", { class: "stack" }, el("span", {}, "Versions"), vers),
+    el("div", { class: "stack" }, el("span", {}, "Models"), mbox), el("label", { class: "stack" }, el("span", {}, "Dataset"), set), cost,
+    el("div", { class: "row" }, act("Start eval", async () => {
+      const live = list.find((x) => x.slug === slug.value)?.labels.production, v = picked(vers).map(Number).sort((a, b) => (b === live) - (a === live) || a - b); // the live version is the baseline
+      const r = await get("runs", { body: { slug: slug.value, versions: v, models: picked(mbox), dataset: set.value } });
+      draft = null; location.hash = "run-" + r.id;
+    }, "main")));
+  $("evals").replaceChildren(el("section", {}, el("h2", {}, "Evals"), el("p", { class: "sub" }, "Each eval runs the same test cases through every chosen version and model, with fallback off"), el("div", { class: "scroll", id: "eval-runs" }, t)),
+    el("section", {}, el("h2", {}, "New eval"), form));
+  drawV();
+}
+
+let watching;
+async function runPage(id) {
+  clearTimeout(watching);
+  const r = await get("runs/" + encodeURIComponent(id)), total = r.items.length * r.versions.length * r.models.length, s = r.summary;
+  if (r.status === "queued" || r.status === "running") watching = setTimeout(() => { if (location.hash === "#run-" + id) refresh(true); }, 2000);
+  const parts = [el("a", { href: "#evals" }, "← All evals"), el("section", {}, el("h2", {}, `${r.slug}, version ${r.versions.join(" vs ")} `, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
+    el("p", { class: "sub" }, `${r.dataset}, ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`),
+    r.status === "queued" || r.status === "running" ? el("div", { class: "row" }, el("span", { class: "meter wide" }, el("span", { style: `width:${(100 * r.results.length) / total}%` })), act("Cancel", async () => { await get(`runs/${id}/cancel`, { body: {} }); await refresh(true); })) : null)];
+  if (s) {
+    const best = Math.max(...s.cells.map((c) => c.accuracy)), t = el("table");
+    table(t, [["Version"], ["Model"], ["Accuracy"], ["p50 time", 1], ["p95 time", 1], ["Cost per 1,000", 1], ["Cost per right answer", 1], ["No answer", 1]], s.cells.map((c) => el("tr", {}, el("td", {}, "Version " + c.version), el("td", {}, c.model),
+      el("td", {}, el("div", { class: "bar" }, el("span", { style: `width:${Math.round(100 * c.accuracy)}px` }), c.accuracy === best ? el("strong", {}, pct(c.accuracy, 1)) : pct(c.accuracy, 1))), num(ms(c.p50_ms)), num(ms(c.p95_ms)), num(rupees(c.cost_per_1000)), num(c.cost_per_correct === null ? "–" : rupees(c.cost_per_correct)), num(c.errors || "–"))), "Nothing was answered.");
+    parts.push(el("section", {}, el("h2", {}, "Results"), el("p", { class: "sub" }, "A case is right when every expected field matches"), el("div", { class: "scroll" }, t)));
+    for (const k of s.compares || []) {
+      const why = r.gates[k.version], live = r.live === k.version;
+      parts.push(el("section", {}, el("h2", {}, `Is version ${k.version} better than version ${k.against}?`),
+        el("p", {}, `It fixed ${k.better} answers and broke ${k.worse}, out of ${k.pairs} compared. Accuracy changed by ${(100 * k.diff).toFixed(0)} points, with a 95% range of ${(100 * k.low).toFixed(0)} to ${(100 * k.high).toFixed(0)}. The chance it is really better is ${k.p_better >= 0.9995 ? "over 99.9%" : (100 * k.p_better).toFixed(1) + "%"}. It costs ${Math.abs(100 * k.cost_diff).toFixed(0)}% ${k.cost_diff >= 0 ? "more" : "less"}.`),
+        live ? el("p", {}, el("span", { class: "state" }, `Version ${k.version} is live`)) : why ? el("p", {}, el("span", { class: "state warn" }, "Not ready to go live. "), why)
+          : r.live !== k.against ? el("p", {}, `Passed, but version ${r.live} is live now, so this needs a new eval.`)
+          : el("div", { class: "row" }, el("span", { class: "state" }, "Passed"), act(`Make version ${k.version} live`, async () => { const t0 = performance.now(); await get(`prompts/${r.slug}/labels/production`, { body: { version: k.version, run_id: id } }); await refresh(true); $("fresh").textContent = `Live in ${Math.round(performance.now() - t0)} ms`; }, "main"))));
+    }
+  }
+  if (r.results.length) {
+    const by = new Map();
+    for (const x of r.results) { const k = x.item + " " + x.model; by.set(k, { ...(by.get(k) || { item: x.item, model: x.model }), [x.version]: x }); }
+    const base = r.versions[0], rank = (g) => (r.versions.slice(1).some((v) => g[base]?.correct && g[v] && !g[v].correct) ? 0 : r.versions.some((v) => g[v] && !g[v].correct) ? 1 : 2);
+    const rows = [...by.values()].sort((a, b) => rank(a) - rank(b) || a.item - b.item), t = el("table", { class: "cases" });
+    const cell = (x, want) => !x ? "…" : el("a", { href: "#trace-" + x.request_id, title: "Open the trace" }, el("span", { class: "state " + (x.error ? "idle" : x.correct ? "" : "bad") }, x.error ? "No answer: " + x.error : x.correct ? "Right" : short(x.output, want)));
+    table(t, [["Case"], ["Expected"], ["Model"], ...r.versions.map((v) => ["Version " + v])], rows.map((g) => el("tr", {}, el("td", { class: "wrap" }, Object.entries(r.items[g.item].variables || {}).sort(([, a], [, b]) => (typeof b === "string") - (typeof a === "string")).map(([k, v]) => (typeof v === "string" ? v : `${k.replaceAll("_", " ")}: ${v}`)).join(" · ")), el("td", { class: "wrap" }, show(r.items[g.item].expected)), el("td", {}, g.model),
+      r.versions.map((v) => el("td", { class: "wrap" }, cell(g[v], r.items[g.item].expected))))), "");
+    parts.push(el("section", {}, el("h2", {}, "Case by case"), el("p", { class: "sub" }, "Answers the new version broke come first"), el("div", { class: "scroll" }, t)));
+  }
+  $("run").replaceChildren(...parts.filter(Boolean));
+}
+const show = (x) => (x && typeof x === "object" ? Object.values(x).join(", ") : String(x));
+function short(output, want) { // for JSON, show only the fields that were tested
+  try { const o = JSON.parse(output); return want && typeof want === "object" ? Object.keys(want).map((k) => o[k] ?? "missing").join(", ") : output.slice(0, 160); } catch { return output.slice(0, 160) || "Empty reply"; }
+}
+
+Object.assign(PAGES, {
+  prompts: { tab: "prompts", load: prompts }, prompt: { tab: "prompts", load: promptPage, prefix: "prompt-" },
+  evals: { tab: "evals", load: evals, live: true }, run: { tab: "evals", load: runPage, prefix: "run-" },
+});
+addEventListener("hashchange", () => { if (location.hash !== "#evals") $("evals").replaceChildren(); });

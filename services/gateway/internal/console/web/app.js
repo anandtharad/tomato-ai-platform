@@ -44,8 +44,8 @@ const outcome = (o) => ({ ok: "answered", chaos: "failed on purpose (chaos test)
 
 const state = { hours: 24, view: "" };
 
-async function get(path) {
-  const r = await fetch("api/" + path);
+async function get(path, send) {
+  const r = await fetch("api/" + path, send && { method: send.method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(send.body) });
   const body = await r.json().catch(() => ({ error: "The server did not answer properly." }));
   if (!r.ok) throw new Error(body.error);
   return body;
@@ -262,7 +262,8 @@ async function detail(id) {
   const t = await get("traces/" + encodeURIComponent(id));
   const fact = (k, v) => el("div", {}, el("dt", {}, k), el("dd", {}, v));
   const run = t.conversation_id ? await get("traces?conversation=" + encodeURIComponent(t.conversation_id)) : [];
-  $("detail").replaceChildren(
+  // replaceChildren would print a null as text, so absent sections are filtered out.
+  $("detail").replaceChildren(...[
     el("a", { href: "#traces" }, "← All traces"),
     el("section", {}, el("h2", {}, result(t)), el("p", { class: "sub" }, `${clock(t.ts, true)}, ${t.team}`),
       t.attempts.length ? waterfall(t) : el("p", { class: "none" }, "Stopped before any provider was called."),
@@ -270,36 +271,48 @@ async function detail(id) {
         fact("Total time", ms(t.latency_ms)), fact("First token", t.ttft_ms ? ms(t.ttft_ms) : "–"), fact("Added by gateway", (t.overhead_us / 1000).toFixed(1) + " ms"),
         fact("Model asked for", t.requested_model), fact("Routing policy", t.policy), fact("JSON repaired", t.schema_repaired ? "Yes" : "No"),
         fact("Hidden", Object.entries(t.pii).map(([k, n]) => `${n} × ${(KINDS[k] || k).toLowerCase()}`).join(", ") || "Nothing"),
-        t.breaker_skipped.length ? fact("Skipped while resting", t.breaker_skipped.join(", ")) : null, t.chaos ? fact("Chaos test", t.chaos) : null,
+        t.breaker_skipped.length ? fact("Skipped while resting", t.breaker_skipped.join(", ")) : null, t.chaos ? fact("Chaos test", t.chaos) : null, t.prompt ? fact("Prompt", el("a", { href: "#prompt-" + t.prompt.split("@")[0] }, t.prompt.replace("@", " version "))) : null,
         fact("Request id", t.request_id), fact("Settings version", t.config_version))),
     run.length > 1 ? el("section", {}, el("h2", {}, "Whole conversation"), el("p", { class: "sub" }, `${run.length} calls, ${rupees(run.reduce((a, r) => a + r.cost, 0))}, ${ms(run.reduce((a, r) => a + r.latency_ms, 0))} in total`),
       el("div", { class: "scroll" }, el("table", {}, el("tbody", {}, run.reverse().map((r) => el("tr", {}, el("td", {}, r.request_id === t.request_id ? el("strong", {}, clock(r.ts, true)) : el("a", { href: "#trace-" + r.request_id }, clock(r.ts, true))),
         el("td", {}, result(r)), el("td", {}, r.model), num(ms(r.latency_ms)), num(rupees(r.cost)))))))) : null,
-    el("section", {}, el("h2", {}, "What the model saw"), t.input ? messages(t.input) : el("p", { class: "none" }, "Text is deleted after 3 days."),
-      t.output ? el("div", { class: "msg" }, el("span", { class: "muted" }, "reply"), el("pre", {}, marked(t.output))) : null));
+    el("section", {}, el("h2", {}, "What the model saw"), t.input ? messages(t.input) : el("p", { class: "none" }, Date.now() - new Date(t.ts) > 3 * 864e5 ? "Prompts and replies are deleted after 3 days." : "The text of this request was not recorded."),
+      t.output ? el("div", { class: "msg" }, el("span", { class: "muted" }, "reply"), el("pre", {}, marked(t.output))) : null)].filter(Boolean));
 }
 
 // ── routing ──
+// Each page: which tab it belongs to, how to load it, and whether it refreshes itself.
+const PAGES = {
+  overview: { tab: "overview", load: overview, live: true },
+  traces: { tab: "traces", load: traces, live: true },
+  detail: { tab: "traces", load: detail, prefix: "trace-" },
+};
+function here() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  for (const [view, p] of Object.entries(PAGES)) if (p.prefix && h.startsWith(p.prefix)) return [view, h.slice(p.prefix.length)];
+  return [PAGES[h] && !PAGES[h].prefix ? h : "overview", ""];
+}
 let turn = 0;
 async function refresh(quiet) {
-  const mine = ++turn, h = location.hash.slice(1), view = h.startsWith("trace-") ? "detail" : h === "traces" ? "traces" : "overview";
-  for (const v of ["overview", "traces", "detail"]) $(v).hidden = v !== view;
-  document.querySelectorAll("nav a").forEach((a) => (a.hash === "#" + (view === "detail" ? "traces" : view) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+  const mine = ++turn, [view, id] = here(), page = PAGES[view];
+  for (const v of Object.keys(PAGES)) $(v).hidden = v !== view;
+  document.querySelectorAll("nav a").forEach((a) => (a.hash === "#" + page.tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.querySelectorAll(".range button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.hours === state.hours)));
   document.querySelector(".range").hidden = view !== "overview";
   if (!quiet) { $(view).classList.add("stale"); scrollTo(0, 0); }
   try {
-    if (view === "overview") await overview(); else if (view === "traces") await traces(); else await detail(h.slice(6));
+    await page.load(id);
     if (mine === turn) { $("error").hidden = true; $("fresh").textContent = "Updated " + new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
   } catch (e) {
-    if (mine === turn) { $("error").textContent = e.message; $("error").hidden = false; if (view === "detail") $("detail").replaceChildren(el("a", { href: "#traces" }, "← All traces")); }
+    if (mine === turn) { fail(e); if (page.prefix) $(view).replaceChildren(el("a", { href: "#" + page.tab }, "← Back")); }
   }
   $(view).classList.remove("stale");
 }
+function fail(e) { $("error").textContent = e.message; $("error").hidden = false; scrollTo(0, 0); }
 document.querySelector(".range").addEventListener("click", (e) => { if (e.target.dataset.hours) { state.hours = +e.target.dataset.hours; refresh(); } });
 $("filters").addEventListener("submit", (e) => e.preventDefault());
 let typing; $("filters").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => refresh(true), 250); });
 addEventListener("hashchange", () => refresh());
 let sizing; addEventListener("resize", () => { clearTimeout(sizing); sizing = setTimeout(drawCharts, 150); });
-setInterval(() => { if (!document.hidden && $("detail").hidden && $("tip").hidden) refresh(true); }, 10000);
-refresh();
+setInterval(() => { if (!document.hidden && PAGES[here()[0]].live && $("tip").hidden) refresh(true); }, 10000);
+addEventListener("DOMContentLoaded", () => refresh());

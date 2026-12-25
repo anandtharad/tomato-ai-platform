@@ -1,0 +1,344 @@
+package console
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
+
+	"tomato/gateway/internal/prompt"
+)
+
+//go:embed seed.json
+var seedJSON []byte
+
+var name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,60}$`)
+
+const maxCalls = 600
+
+// problem is a mistake the person can fix.
+type problem string
+
+func (p problem) Error() string { return string(p) }
+
+func (c *Console) admin(mux *http.ServeMux) {
+	handle := func(pattern string, f func(context.Context, *http.Request) (any, error)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			// The browser sends the password by itself, so other sites must not
+			// be able to make it act.
+			if site := r.Header.Get("Sec-Fetch-Site"); r.Method != http.MethodGet && site != "" && site != "same-origin" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			v, err := f(r.Context(), r)
+			var p problem
+			if errors.As(err, &p) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": string(p)})
+				return
+			}
+			reply(w, v, err)
+		})
+	}
+	handle("GET /dashboard/api/prompts", c.listPrompts)
+	handle("GET /dashboard/api/prompts/{slug}", c.getPrompt)
+	handle("POST /dashboard/api/prompts/{slug}/versions", c.addVersion)
+	handle("POST /dashboard/api/prompts/{slug}/labels/{label}", c.moveLabel)
+	handle("GET /dashboard/api/datasets", func(ctx context.Context, _ *http.Request) (any, error) {
+		return c.rows(ctx, "SELECT name, items, jsonb_array_length(items) AS size FROM datasets ORDER BY name")
+	})
+	handle("PUT /dashboard/api/datasets/{name}", c.putDataset)
+	handle("GET /dashboard/api/runs", func(ctx context.Context, _ *http.Request) (any, error) {
+		return c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, status, error, summary, created_at, finished_at,
+			jsonb_array_length(items) * cardinality(versions) * cardinality(models) AS calls, (SELECT count(*)::int FROM eval_results WHERE run_id = id) AS answered
+			FROM eval_runs ORDER BY created_at DESC LIMIT 50`)
+	})
+	handle("POST /dashboard/api/runs", c.startRun)
+	handle("GET /dashboard/api/runs/{id}", c.getRun)
+	handle("POST /dashboard/api/runs/{id}/cancel", func(ctx context.Context, r *http.Request) (any, error) {
+		_, err := c.Pool.Exec(ctx, "UPDATE eval_runs SET status = 'cancelled', finished_at = now() WHERE id::text = $1 AND status IN ('queued','running')", r.PathValue("id"))
+		return map[string]bool{"ok": true}, err
+	})
+}
+
+func body(r *http.Request, into any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 2<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		return problem("The request could not be read: " + err.Error())
+	}
+	return nil
+}
+
+func (c *Console) listPrompts(ctx context.Context, _ *http.Request) (any, error) {
+	return c.rows(ctx, `SELECT v.slug, max(v.version) AS latest, max(v.created_at) AS changed,
+		coalesce((SELECT jsonb_object_agg(label, version) FROM prompt_labels l WHERE l.slug = v.slug), '{}') AS labels,
+		(SELECT count(*)::int FROM traces t WHERE t.prompt LIKE v.slug || '@%' AND ts > now() - interval '24 hours') AS used
+		FROM prompt_versions v GROUP BY v.slug ORDER BY v.slug`)
+}
+
+func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
+	slug := r.PathValue("slug")
+	versions, err := c.rows(ctx, "SELECT version, body, note, created_at FROM prompt_versions WHERE slug = $1 ORDER BY version DESC", slug)
+	if err != nil {
+		return nil, err
+	}
+	if len(versions) == 0 {
+		return nil, problem("There is no prompt with that name.")
+	}
+	labels, err := c.rows(ctx, "SELECT label, version, moved_at FROM prompt_labels WHERE slug = $1 ORDER BY label", slug)
+	if err != nil {
+		return nil, err
+	}
+	moves, err := c.rows(ctx, "SELECT label, from_version, to_version, reason, run_id::text, forced, moved_at FROM prompt_moves WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
+	return map[string]any{"slug": slug, "versions": versions, "labels": labels, "moves": moves}, err
+}
+
+func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) {
+	var in struct {
+		prompt.Version
+		Note string `json:"note"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	n, err := c.saveVersion(ctx, r.PathValue("slug"), in.Version, in.Note)
+	return map[string]int{"version": n}, err
+}
+
+func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version, note string) (n int, err error) {
+	if !name.MatchString(slug) {
+		return 0, problem("Names use lower-case letters, digits, dashes and underscores.")
+	}
+	v.Slug, v.Version = "", 0
+	if err := v.Check(); err != nil {
+		return 0, problem("This prompt cannot be saved: " + err.Error() + ".")
+	}
+	err = pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", "prompt:"+slug); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, "SELECT coalesce(max(version), 0) + 1 FROM prompt_versions WHERE slug = $1", slug).Scan(&n); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO prompt_versions (slug, version, body, note) VALUES ($1, $2, $3, $4)", slug, n, v, note); err != nil {
+			return err
+		}
+		if n == 1 { // the first version is live at once; there is nothing to compare it with
+			return move(ctx, tx, slug, "production", 1, "First version", "", false)
+		}
+		return nil
+	})
+	return n, err
+}
+
+func move(ctx context.Context, tx pgx.Tx, slug, label string, to int, reason, runID string, forced bool) error {
+	var from *int
+	if err := tx.QueryRow(ctx, "SELECT version FROM prompt_labels WHERE slug = $1 AND label = $2 FOR UPDATE", slug, label).Scan(&from); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var run *string
+	if runID != "" {
+		run = &runID
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO prompt_labels (slug, label, version) VALUES ($1, $2, $3)
+		ON CONFLICT (slug, label) DO UPDATE SET version = $3, moved_at = now()`, slug, label, to); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "INSERT INTO prompt_moves (slug, label, from_version, to_version, reason, run_id, forced) VALUES ($1,$2,$3,$4,$5,$6::uuid,$7)", slug, label, from, to, reason, run, forced)
+	return err
+}
+
+// moveLabel promotes or rolls back. Moving production to a newer version needs
+// a passing eval run, or a stated reason to go without one.
+func (c *Console) moveLabel(ctx context.Context, r *http.Request) (any, error) {
+	slug, label := r.PathValue("slug"), r.PathValue("label")
+	var in struct {
+		Version int    `json:"version"`
+		RunID   string `json:"run_id"`
+		Reason  string `json:"reason"`
+		Force   bool   `json:"force"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	if !name.MatchString(label) {
+		return nil, problem("Labels use lower-case letters, digits, dashes and underscores.")
+	}
+	var exists bool
+	var live int
+	if err := c.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1 AND version = $2),
+		coalesce((SELECT version FROM prompt_labels WHERE slug = $1 AND label = 'production'), 0)`, slug, in.Version).Scan(&exists, &live); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, problem(fmt.Sprintf("%s has no version %d.", slug, in.Version))
+	}
+	if label == "production" && in.Version > live && !in.Force {
+		why, err := c.evidence(ctx, slug, live, in.Version, in.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if why != "" {
+			return nil, problem(why)
+		}
+		if in.Reason == "" {
+			in.Reason = "Passed its eval"
+		}
+	}
+	if in.Force && in.Reason == "" {
+		return nil, problem("Say why this goes live without a passing eval.")
+	}
+	if in.Reason == "" {
+		in.Reason = "Moved by hand"
+	}
+	err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
+		return move(ctx, tx, slug, label, in.Version, in.Reason, in.RunID, in.Force)
+	})
+	return map[string]any{"slug": slug, "label": label, "version": in.Version}, err
+}
+
+func (c *Console) evidence(ctx context.Context, slug string, live, version int, runID string) (string, error) {
+	if runID == "" {
+		return "Run an eval against the live version first, or go live without one and give a reason.", nil
+	}
+	var s *Summary
+	err := c.Pool.QueryRow(ctx, "SELECT summary FROM eval_runs WHERE id::text = $1 AND slug = $2 AND status = 'done'", runID, slug).Scan(&s)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && s == nil) {
+		return "That eval run is not finished, or is for another prompt.", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, k := range s.Compares {
+		if k.Version == version && k.Against == live {
+			return gate(k), nil
+		}
+	}
+	return fmt.Sprintf("That run did not compare version %d with version %d, which is live now.", version, live), nil
+}
+
+func (c *Console) putDataset(ctx context.Context, r *http.Request) (any, error) {
+	n := r.PathValue("name")
+	var items []Item
+	if err := body(r, &items); err != nil {
+		return nil, err
+	}
+	if !name.MatchString(n) || len(items) == 0 || len(items) > 500 {
+		return nil, problem("A dataset needs a simple name and between 1 and 500 items.")
+	}
+	for i, it := range items {
+		if it.Expected == nil {
+			return nil, problem(fmt.Sprintf("Item %d has no expected answer.", i+1))
+		}
+	}
+	_, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET items = $2", n, items)
+	return map[string]any{"name": n, "size": len(items)}, err
+}
+
+func (c *Console) startRun(ctx context.Context, r *http.Request) (any, error) {
+	var in struct {
+		Slug     string   `json:"slug"`
+		Versions []int    `json:"versions"`
+		Models   []string `json:"models"`
+		Dataset  string   `json:"dataset"`
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	if len(in.Versions) < 1 || len(in.Versions) > 4 || len(in.Models) < 1 || len(in.Models) > 4 {
+		return nil, problem("Choose 1 to 4 versions and 1 to 4 models.")
+	}
+	seen := map[string]bool{}
+	for _, v := range in.Versions {
+		seen["v"+strconv.Itoa(v)] = true
+	}
+	for _, m := range in.Models {
+		seen["m"+m] = true
+	}
+	if len(seen) != len(in.Versions)+len(in.Models) {
+		return nil, problem("The same version or model was chosen twice.")
+	}
+	var known int
+	if err := c.Pool.QueryRow(ctx, "SELECT count(*) FROM prompt_versions WHERE slug = $1 AND version = ANY($2)", in.Slug, in.Versions).Scan(&known); err != nil {
+		return nil, err
+	}
+	if known != len(in.Versions) {
+		return nil, problem("One of those versions does not exist.")
+	}
+	var items []Item
+	if err := c.Pool.QueryRow(ctx, "SELECT items FROM datasets WHERE name = $1", in.Dataset).Scan(&items); errors.Is(err, pgx.ErrNoRows) {
+		return nil, problem("There is no dataset with that name.")
+	} else if err != nil {
+		return nil, err
+	}
+	if n := len(items) * len(in.Versions) * len(in.Models); n > maxCalls {
+		return nil, problem(fmt.Sprintf("That would make %d calls; the limit is %d.", n, maxCalls))
+	}
+	var id string
+	err := c.Pool.QueryRow(ctx, "INSERT INTO eval_runs (slug, versions, models, dataset, items) VALUES ($1,$2,$3,$4,$5) RETURNING id::text",
+		in.Slug, in.Versions, in.Models, in.Dataset, items).Scan(&id)
+	return map[string]string{"id": id}, err
+}
+
+func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {
+	rows, err := c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, items, status, error, summary, created_at, finished_at,
+		(SELECT version FROM prompt_labels l WHERE l.slug = e.slug AND label = 'production') AS live FROM eval_runs e WHERE id::text = $1`, r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, problem("There is no such run.")
+	}
+	run := rows[0]
+	if run["results"], err = c.rows(ctx, `SELECT item, version, model, correct, score::float8, output, error, latency_ms, (cost_micro / 1e6)::float8 AS cost, request_id
+		FROM eval_results WHERE run_id::text = $1 ORDER BY item, model, version`, r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	var s *Summary
+	if err := c.Pool.QueryRow(ctx, "SELECT summary FROM eval_runs WHERE id::text = $1", r.PathValue("id")).Scan(&s); err != nil {
+		return nil, err
+	}
+	gates := map[string]string{}
+	if s != nil {
+		for _, k := range s.Compares {
+			gates[strconv.Itoa(k.Version)] = gate(k)
+		}
+	}
+	run["gates"] = gates
+	return run, nil
+}
+
+// seed adds the example prompt and dataset to an empty registry.
+func (c *Console) seed(ctx context.Context) error {
+	var n int
+	if err := c.Pool.QueryRow(ctx, "SELECT count(*) FROM prompt_versions").Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	var s struct {
+		Slug     string `json:"slug"`
+		Versions []struct {
+			prompt.Version
+			Note string `json:"note"`
+		} `json:"versions"`
+		Dataset string `json:"dataset"`
+		Items   []Item `json:"items"`
+	}
+	if err := json.Unmarshal(seedJSON, &s); err != nil {
+		return err
+	}
+	for _, v := range s.Versions {
+		if _, err := c.saveVersion(ctx, s.Slug, v.Version, v.Note); err != nil {
+			return err
+		}
+	}
+	_, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Dataset, s.Items)
+	return err
+}

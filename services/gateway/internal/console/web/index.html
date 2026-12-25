@@ -10,7 +10,7 @@
 <body>
 <header>
   <h1><span class="mark" aria-hidden="true"></span>Tomato AI Platform</h1>
-  <nav aria-label="Views"><a href="#overview">Overview</a><a href="#traces">Traces</a></nav>
+  <nav aria-label="Views"><a href="#overview">Overview</a><a href="#traces">Traces</a><a href="#prompts">Prompts</a><a href="#evals">Evals</a></nav>
   <div class="range" role="group" aria-label="Time range">
     <button data-hours="1">1 hour</button><button data-hours="6">6 hours</button><button data-hours="24">24 hours</button><button data-hours="168">7 days</button>
   </div>
@@ -44,7 +44,12 @@
 </main>
 
 <main id="detail" hidden></main>
+<main id="prompts" hidden></main>
+<main id="prompt" hidden></main>
+<main id="evals" hidden></main>
+<main id="run" hidden></main>
 <div id="tip" role="tooltip" hidden></div>
 <script src="app.js"></script>
+<script src="registry.js"></script>
 </body>
 </html>

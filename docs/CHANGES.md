@@ -20,3 +20,5 @@
 | Trace queue of 1,000,000 entries | 20,000, and stored entries are deleted | the queue shares Redis with budgets, and entries hold prompts, so a million could exhaust its memory |
 | Next.js dashboard | one static page served by the console | no build step and no extra service |
 | Kavach int8 model used as published | weights rescaled to 7 bits when the image is built | on CPUs without VNNI the published file overflows: 11 of 26 test sentences came out wrong, against none after the change |
+| Evals scored partly by an LLM judge | exact field or text match only | free quotas are small, and exact answers need no judge; open-ended prompts would |
+| Prompt variables described by JSON Schema | a name and a type | that is all templates without logic can use |

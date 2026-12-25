@@ -311,7 +311,8 @@ func parseChaos(h string) map[string]bool {
 	return out
 }
 
-func decode(w http.ResponseWriter, r *http.Request, req *llm.Request) *apiErr {
+// decode reads the request; fill completes it from the registry before it is checked.
+func decode(w http.ResponseWriter, r *http.Request, req *llm.Request, fill func(*llm.Request) *apiErr) *apiErr {
 	// Read to EOF: only then does net/http notice a client that hangs up. The
 	// deadline covers the upload alone, never the response.
 	rc := http.NewResponseController(w)
@@ -330,6 +331,9 @@ func decode(w http.ResponseWriter, r *http.Request, req *llm.Request) *apiErr {
 		return &apiErr{400, "invalid_request_error", "invalid_type", "Wrong type for " + wrongType.Field + ".", wrongType.Field, 0}
 	case err != nil:
 		return &apiErr{400, "invalid_request_error", "invalid_json", "Request body is not valid JSON.", "", 0}
+	}
+	if e := fill(req); e != nil {
+		return e
 	}
 	if param, msg := req.Validate(); msg != "" {
 		return &apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}

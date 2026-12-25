@@ -105,12 +105,12 @@ func run() error {
 	// Small deployments can run the dashboard here instead of as its own service.
 	ingested := make(chan struct{})
 	if pw := os.Getenv("CONSOLE_PASSWORD"); pw != "" {
-		c, err := console.New(ctx, st.Pool(), rdb, pw)
+		c, err := console.New(ctx, st, rdb, pw, "http://127.0.0.1:"+env("PORT", "8080"))
 		if err != nil {
 			return err
 		}
 		s.Console = c.Handler()
-		go func() { defer close(ingested); c.Ingest(ctx) }()
+		go func() { defer close(ingested); c.Run(ctx) }()
 	} else {
 		close(ingested)
 	}

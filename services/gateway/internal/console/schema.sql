@@ -36,3 +36,38 @@ CREATE TABLE IF NOT EXISTS traces (
 CREATE INDEX IF NOT EXISTS traces_ts ON traces (ts DESC);
 CREATE INDEX IF NOT EXISTS traces_team_ts ON traces (team, ts DESC);
 CREATE INDEX IF NOT EXISTS traces_conversation ON traces (conversation_id, ts) WHERE conversation_id <> '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS prompt text NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS datasets (
+  name       text PRIMARY KEY,
+  items      jsonb NOT NULL,  -- [{"variables": {...}, "expected": {...} | "text"}]
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS eval_runs (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug        text NOT NULL,
+  versions    integer[] NOT NULL,
+  models      text[] NOT NULL,
+  dataset     text NOT NULL,
+  items       jsonb NOT NULL,  -- a copy, so later edits to the dataset cannot change a finished run
+  status      text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed','cancelled')),
+  error       text NOT NULL DEFAULT '',
+  summary     jsonb,
+  heartbeat   timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS eval_results (
+  run_id     uuid NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
+  item       integer NOT NULL,
+  version    integer NOT NULL,
+  model      text NOT NULL,
+  correct    boolean NOT NULL,
+  score      real NOT NULL,
+  output     text NOT NULL,
+  error      text NOT NULL,
+  latency_ms integer NOT NULL,
+  cost_micro bigint NOT NULL,
+  request_id text NOT NULL,
+  PRIMARY KEY (run_id, item, version, model)
+);
