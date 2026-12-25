@@ -163,15 +163,38 @@ const summary = `request_id, ts, team, conversation_id, policy, requested_model,
 
 func (c *Console) traces(w http.ResponseWriter, r *http.Request) {
 	rows, err := c.findTraces(r.Context(), r.URL.Query(), 100)
+	for _, t := range rows {
+		t["asked"] = lastQuestion(t["input"])
+		delete(t, "input")
+	}
 	reply(w, rows, err)
 }
 
 func (c *Console) findTraces(ctx context.Context, q url.Values, limit int) ([]map[string]any, error) {
-	return c.rows(ctx, `SELECT `+summary+` FROM traces WHERE ($1 = '' OR team = $1) AND ($2 = '' OR provider = $2)
+	return c.rows(ctx, `SELECT `+summary+`, input FROM traces WHERE ($1 = '' OR team = $1) AND ($2 = '' OR provider = $2)
 		AND ($3 = '' OR conversation_id = $3) AND ($4 = '' OR request_id = $4 OR conversation_id = $4 OR team = $4)
 		AND CASE $5 WHEN 'failed' THEN status >= 500 OR partial WHEN 'refused' THEN status BETWEEN 400 AND 498 WHEN 'fallback' THEN fallbacks > 0
 			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar','shared') WHEN 'repaired' THEN schema_repaired ELSE true END
 		ORDER BY ts DESC LIMIT $6`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"), limit)
+}
+
+// lastQuestion is what the user last said, cut short for a list.
+func lastQuestion(input any) string {
+	var msgs []struct {
+		Role    string `json:"role"`
+		Content any    `json:"content"`
+	}
+	raw, _ := input.(string)
+	if json.Unmarshal([]byte(raw), &msgs) != nil {
+		return ""
+	}
+	for _, m := range slices.Backward(msgs) {
+		if text, ok := m.Content.(string); ok && m.Role == "user" {
+			r := []rune(strings.Join(strings.Fields(text), " "))
+			return string(r[:min(len(r), 160)])
+		}
+	}
+	return ""
 }
 
 func (c *Console) trace(w http.ResponseWriter, r *http.Request) {

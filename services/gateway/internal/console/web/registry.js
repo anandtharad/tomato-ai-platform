@@ -6,7 +6,7 @@ const act = (label, fn, cls) => el("button", { type: "button", class: "act " + (
   try { await fn(); $("error").hidden = true; } catch (err) { fail(err); }
   b.disabled = false;
 } }, label);
-const day = (d) => new Date(d).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const day = (d) => new Date(d).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 
 // ── prompts ──
 async function prompts() {
@@ -15,14 +15,16 @@ async function prompts() {
   table(t, [["Prompt"], ["Live version"], ["Latest version"], ["Used in 24 h", 1], ["Last changed"]], rows.map((p) => el("tr", {},
     el("td", {}, el("a", { href: "#prompt-" + p.slug }, p.slug)), el("td", {}, p.labels.production ? "Version " + p.labels.production : "None"),
     el("td", {}, "Version " + p.latest, p.latest > (p.labels.production || 0) ? el("span", { class: "muted" }, ", not live") : null), num(count(p.used)), el("td", {}, day(p.changed)))), "No prompts yet.");
-  const slug = el("input", { "aria-label": "Name", placeholder: "e.g. menu_writer", size: "24" });
-  $("prompts").replaceChildren(
-    el("section", {}, el("h2", {}, "Prompts"), el("p", { class: "sub" }, "Teams ask for a prompt by name and get whichever version is live. Going live takes effect at once, with nothing to deploy."), el("div", { class: "scroll" }, t)),
-    el("section", {}, el("h2", {}, "New prompt"), el("p", { class: "sub" }, "The first version goes live straight away."), el("div", { class: "row" }, slug), editor(null, (v) => save(slug.value.trim(), v))));
+  const make = () => {
+    const slug = el("input", { placeholder: "e.g. menu_writer" });
+    openForm("New prompt", "The first version goes live straight away.", el("label", { class: "stack" }, el("span", {}, "Name"), slug), editor(null, (v) => save(slug.value.trim(), v)));
+  };
+  $("prompts").replaceChildren(head("Prompts", "Teams ask for a prompt by name and get whichever version is live. A new version goes live at once, with nothing to deploy.", act("New prompt", make, "main")), el("div", { class: "scroll" }, t));
 }
 async function save(slug, v) {
   if (!slug) throw new Error("Give the prompt a name.");
   await get(`prompts/${encodeURIComponent(slug)}/versions`, { body: v });
+  closeForm();
   if (location.hash === "#prompt-" + slug) await refresh(); else location.hash = "prompt-" + slug;
 }
 
@@ -76,8 +78,8 @@ async function promptPage(slug) {
   const moves = el("table");
   table(moves, [["When"], ["Change"], ["Reason"], ["Evidence"]], p.moves.map((m) => el("tr", {}, el("td", {}, day(m.moved_at)), el("td", {}, `${m.label === "production" ? "Live" : m.label}: ${m.from_version ? `version ${m.from_version} → ` : ""}version ${m.to_version}`),
     el("td", { class: "wrap" }, m.reason), el("td", {}, m.run_id ? el("a", { href: "#run-" + m.run_id }, "Eval") : m.forced ? "None, by choice" : "–"))), "No changes yet.");
-  $("prompt").replaceChildren(el("a", { href: "#prompts" }, "← All prompts"), el("h2", { class: "page" }, slug), ...versions,
-    el("section", {}, el("h2", {}, "New version"), el("p", { class: "sub" }, "Starts from the latest version. Saving does not make it live."), editor(p.versions[0], (v) => save(slug, v))),
+  $("prompt").replaceChildren(el("a", { href: "#prompts", class: "back" }, "← All prompts"),
+    head(slug, live ? `Version ${live} is live.` : "No version is live.", act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main")), ...versions,
     el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)));
 }
 
@@ -90,7 +92,10 @@ async function evals() {
   const t = el("table");
   table(t, [["Started"], ["Prompt"], ["Versions"], ["Models"], ["State"], ["Accuracy change"]], runs.map((r) => el("tr", {}, el("td", {}, el("a", { href: "#run-" + r.id }, day(r.created_at))), el("td", {}, r.slug), el("td", {}, r.versions.join(" vs ")),
     el("td", { class: "wrap" }, r.models.join(", ")), el("td", {}, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1], r.status === "running" ? ` ${r.answered} of ${r.calls}` : "")), el("td", {}, verdict(r)))), "No evals yet.");
-  if ($("eval-form")) { $("eval-runs").replaceChildren(t); return; } // keep a half-filled form through refreshes
+  $("evals").replaceChildren(head("Evals", "Run the same test cases through different prompt versions and models, and see which gives more right answers, faster or for less.", act("New eval", () => newEval(list, sets, over), "main")), el("div", { class: "scroll" }, t));
+  if (draft && !sheet) newEval(list, sets, over);
+}
+function newEval(list, sets, over) {
   const slug = el("select", {}, list.map((p) => el("option", { value: p.slug }, p.slug))), set = el("select", {}, sets.map((s) => el("option", { value: s.name }, `${s.name} (${s.size} items)`)));
   const vers = el("div", { class: "row" }), found = new Map((over.health || []).flatMap((g) => g.models.map((m) => [m.model, m.provider]))), names = [...found.keys()],
     first = new Set([names[0], names.find((m) => found.get(m) !== found.get(names[0]))]), cost = el("p", { class: "sub" });
@@ -102,18 +107,18 @@ async function evals() {
     tally();
   };
   const tally = () => { const n = (sets.find((s) => s.name === set.value)?.size || 0) * picked(vers).length * picked(mbox).length; cost.textContent = `${count(n)} model calls. They count against provider quotas and the evals team's budget.`; };
-  if (draft) slug.value = draft.slug;
+  slug.value = draft?.slug || (list.find((p) => p.latest > 1) || list[0])?.slug; // one with something to compare
   slug.addEventListener("change", drawV);
-  const form = el("form", { id: "eval-form", class: "editor", onsubmit: (e) => e.preventDefault(), onchange: tally }, el("label", { class: "stack" }, el("span", {}, "Prompt"), slug), el("div", { class: "stack" }, el("span", {}, "Versions"), vers),
+  const form = el("form", { class: "editor", onsubmit: (e) => e.preventDefault(), onchange: tally }, el("label", { class: "stack" }, el("span", {}, "Prompt"), slug), el("div", { class: "stack" }, el("span", {}, "Versions"), vers),
     el("div", { class: "stack" }, el("span", {}, "Models"), mbox), el("label", { class: "stack" }, el("span", {}, "Dataset"), set), cost,
     el("div", { class: "row" }, act("Start eval", async () => {
       const live = list.find((x) => x.slug === slug.value)?.labels.production, v = picked(vers).map(Number).sort((a, b) => (b === live) - (a === live) || a - b); // the live version is the baseline
       const r = await get("runs", { body: { slug: slug.value, versions: v, models: picked(mbox), dataset: set.value } });
       draft = null; location.hash = "run-" + r.id;
     }, "main")));
-  $("evals").replaceChildren(el("section", {}, el("h2", {}, "Evals"), el("p", { class: "sub" }, "Each eval runs the same test cases through every chosen version and model, with fallback off"), el("div", { class: "scroll", id: "eval-runs" }, t)),
-    el("section", {}, el("h2", {}, "New eval"), form));
+  openForm("New eval", "Every case runs through each version and model you pick. No other model steps in if one fails.", form);
   drawV();
+  draft = null;
 }
 
 let watching;
@@ -121,8 +126,7 @@ async function runPage(id) {
   clearTimeout(watching);
   const r = await get("runs/" + encodeURIComponent(id)), total = r.items.length * r.versions.length * r.models.length, s = r.summary;
   if (r.status === "queued" || r.status === "running") watching = setTimeout(() => { if (location.hash === "#run-" + id) refresh(true); }, 2000);
-  const parts = [el("a", { href: "#evals" }, "← All evals"), el("section", {}, el("h2", {}, `${r.slug}, version ${r.versions.join(" vs ")} `, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
-    el("p", { class: "sub" }, `${r.dataset}, ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`),
+  const parts = [el("a", { href: "#evals", class: "back" }, "← All evals"), el("div", {}, head(`${r.slug}, version ${r.versions.join(" vs ")}`, `${r.dataset}, ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
     r.status === "queued" || r.status === "running" ? el("div", { class: "row" }, el("span", { class: "meter wide" }, el("span", { style: `width:${(100 * r.results.length) / total}%` })), act("Cancel", async () => { await get(`runs/${id}/cancel`, { body: {} }); await refresh(true); })) : null)];
   if (s) {
     const best = Math.max(...s.cells.map((c) => c.accuracy)), t = el("table");
@@ -131,7 +135,7 @@ async function runPage(id) {
     parts.push(el("section", {}, el("h2", {}, "Results"), el("p", { class: "sub" }, "A case is right when every expected field matches"), el("div", { class: "scroll" }, t)));
     for (const k of s.compares || []) {
       const why = r.gates[k.version], live = r.live === k.version;
-      parts.push(el("section", {}, el("h2", {}, `Is version ${k.version} better than version ${k.against}?`),
+      parts.push(el("section", { class: "card" }, el("h2", {}, `Is version ${k.version} better than version ${k.against}?`),
         el("p", {}, `It fixed ${k.better} answers and broke ${k.worse}, out of ${k.pairs} compared. Accuracy changed by ${(100 * k.diff).toFixed(0)} points, with a 95% range of ${(100 * k.low).toFixed(0)} to ${(100 * k.high).toFixed(0)}. The chance it is really better is ${k.p_better >= 0.9995 ? "over 99.9%" : (100 * k.p_better).toFixed(1) + "%"}. It costs ${Math.abs(100 * k.cost_diff).toFixed(0)}% ${k.cost_diff >= 0 ? "more" : "less"}.`),
         live ? el("p", {}, el("span", { class: "state" }, `Version ${k.version} is live`)) : why ? el("p", {}, el("span", { class: "state warn" }, "Not ready to go live. "), why)
           : r.live !== k.against ? el("p", {}, `Passed, but version ${r.live} is live now, so this needs a new eval.`)
@@ -159,4 +163,3 @@ Object.assign(PAGES, {
   prompts: { tab: "prompts", load: prompts }, prompt: { tab: "prompts", load: promptPage, prefix: "prompt-" },
   evals: { tab: "evals", load: evals, live: true }, run: { tab: "evals", load: runPage, prefix: "run-" },
 });
-addEventListener("hashchange", () => { if (location.hash !== "#evals") $("evals").replaceChildren(); });
