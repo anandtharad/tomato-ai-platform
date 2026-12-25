@@ -40,7 +40,7 @@ const REASONS = {
   invalid_json_schema: "Caller's JSON schema was invalid", unsupported_combination: "No model supports the request", invalid_value: "Invalid request",
 };
 const reason = (c) => REASONS[c] || c.replaceAll("_", " ");
-const outcome = (o) => ({ ok: "answered", chaos: "failed on purpose (chaos test)", timeout: "timed out", network: "connection failed", truncated: "reply cut short" }[o] || o.replace(/^http_/, "error ").replace(/^interrupted_/, "stopped mid-reply: ").replaceAll("_", " "));
+const outcome = (o) => ({ ok: "answered", chaos: "failed on purpose (chaos test)", shared: "shared another request's reply", timeout: "timed out", network: "connection failed", truncated: "reply cut short" }[o] || o.replace(/^http_/, "error ").replace(/^interrupted_/, "stopped mid-reply: ").replaceAll("_", " "));
 
 const state = { hours: 24, view: "" };
 
@@ -141,7 +141,7 @@ function tiles(t) {
     tile("Spend", rupees(t.spend), `${count(t.tokens)} tokens`),
     tile("Failed", pct(t.failed, t.requests), `${count(t.failed)} requests`),
     tile("Saved by fallback", count(t.rescued), "answered after a provider failed"),
-    tile("Reused from cache", pct(t.cache_exact + t.cache_similar, t.cache_asked), `${count(t.cache_exact + t.cache_similar)} of ${count(t.cache_asked)} lookups, ${rupees(t.saved)} saved`),
+    tile("Reused from cache", pct(t.cache_exact + t.cache_similar + t.cache_shared, t.cache_asked), `${count(t.cache_exact + t.cache_similar + t.cache_shared)} of ${count(t.cache_asked)} lookups, ${rupees(t.saved)} saved`),
     tile("Response time, p95", ms(t.p95), `${ms(t.p50)} at p50`),
     tile("Added by gateway, p95", t.overhead_p95 === null ? "–" : t.overhead_p95.toFixed(1) + " ms", "excludes waiting for providers"));
 }
@@ -205,7 +205,7 @@ async function overview() {
   drawCharts();
   teams(d.teams);
   models(d);
-  $("cache-sub").textContent = `${count(d.totals[0].cache_exact)} asked in the same words, ${count(d.totals[0].cache_similar)} in different words. Requests with tools or high randomness are never looked up.`;
+  $("cache-sub").textContent = `${count(d.totals[0].cache_exact)} asked in the same words, ${count(d.totals[0].cache_similar)} in different words, ${count(d.totals[0].cache_shared)} shared a reply that was still arriving. Requests with tools or high randomness are never looked up.`;
   table($("cache"), [["Team"], ["Hit rate", 1], ["Hits", 1], ["Lookups", 1], ["Saved", 1]], d.cache_teams.map((r) => el("tr", {}, el("td", {}, r.team), num(pct(r.hits, r.asked)), num(count(r.hits)), num(count(r.asked)), num(rupees(r.saved)))), "No request has looked in the cache in this period.");
   bars($("pii"), d.pii, (r) => KINDS[r.kind] || r.kind, "None found in this period.");
   bars($("refusals"), d.refusals, (r) => reason(r.error_type), "Every request was answered.");
@@ -222,7 +222,7 @@ async function overview() {
 // ── traces ──
 function result(t) {
   if (t.partial && t.status === 200) return el("span", { class: "state bad" }, reason(t.error_type));
-  if (t.cache === "exact" || t.cache === "similar") return el("span", { class: "state" }, "Answered from the cache");
+  if (["exact", "similar", "shared"].includes(t.cache) && t.status === 200 && !t.partial) return el("span", { class: "state" }, "Answered from the cache");
   if (t.status === 200) return el("span", { class: "state" }, t.fallbacks ? "Answered after fallback" : "Answered");
   return el("span", { class: "state " + (t.status >= 500 ? "bad" : t.status === 499 ? "idle" : "warn") }, `${reason(t.error_type)}`);
 }
@@ -257,7 +257,7 @@ function waterfall(t) {
   return el("div", { class: "fall" }, t.attempts.flatMap((a, i) => {
     // A streamed answer's attempt is timed to its first token; the rest is reading.
     const len = t.stream && i === t.attempts.length - 1 && a.outcome === "ok" ? Math.max(a.ms, t.latency_ms - at) : a.ms;
-    const bar = el("span", { class: a.outcome === "ok" ? "" : "bad", style: `left:${Math.min(99, (100 * at) / total)}%;width:${Math.max(0, Math.min(100 - (100 * at) / total, (100 * len) / total))}%` });
+    const bar = el("span", { class: ["ok", "shared"].includes(a.outcome) ? "" : "bad", style: `left:${Math.min(99, (100 * at) / total)}%;width:${Math.max(0, Math.min(100 - (100 * at) / total, (100 * len) / total))}%` });
     at += len;
     return [el("span", {}, a.model, el("span", { class: "muted" }, " · " + a.provider)), el("div", { class: "lane" }, bar), el("span", {}, `${ms(len)}, ${outcome(a.outcome)}`)];
   }));
@@ -275,7 +275,7 @@ async function detail(id) {
         fact("Total time", ms(t.latency_ms)), fact("First token", t.ttft_ms ? ms(t.ttft_ms) : "–"), fact("Added by gateway", (t.overhead_us / 1000).toFixed(1) + " ms"),
         fact("Model asked for", t.requested_model), fact("Routing policy", t.policy), fact("JSON repaired", t.schema_repaired ? "Yes" : "No"),
         fact("Hidden", Object.entries(t.pii).map(([k, n]) => `${n} × ${(KINDS[k] || k).toLowerCase()}`).join(", ") || "Nothing"),
-        t.cache ? fact("Cache", { exact: "Same question asked before", similar: `Judged the same question, ${Math.floor(t.cache_score * 100)}% sure`, miss: "Nothing to reuse" }[t.cache]) : null, t.cache_question ? fact("Earlier question", marked(t.cache_question)) : null, t.saved ? fact("Saved", rupees(t.saved)) : null,
+        t.cache ? fact("Cache", { exact: "Same question asked before", similar: `Judged the same question, ${Math.floor(t.cache_score * 100)}% sure`, miss: "Nothing to reuse", shared: "Watched the reply to the same question, asked moments before" }[t.cache]) : null, t.cache_question ? fact("Earlier question", marked(t.cache_question)) : null, t.saved ? fact("Saved", rupees(t.saved)) : null,
         t.breaker_skipped.length ? fact("Skipped while resting", t.breaker_skipped.join(", ")) : null, t.chaos ? fact("Chaos test", t.chaos) : null, t.prompt ? fact("Prompt", el("a", { href: "#prompt-" + t.prompt.split("@")[0] }, t.prompt.replace("@", " version "))) : null,
         fact("Request id", t.request_id), fact("Settings version", t.config_version))),
     run.length > 1 ? el("section", {}, el("h2", {}, "Whole conversation"), el("p", { class: "sub" }, `${run.length} calls, ${rupees(run.reduce((a, r) => a + r.cost, 0))}, ${ms(run.reduce((a, r) => a + r.latency_ms, 0))} in total`),

@@ -29,7 +29,7 @@ jobs:
       - run: make env mock-strict
       - run: curl -sf http://localhost/readyz | grep '"cache":"semantic"'
       - run: python -m pytest -q -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py
-        env: {BASE_URL: "http://localhost"}
+        env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090"}
       - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_guardrails.py tests/conformance/test_strict.py
         env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090", STRICT: "1"}
       - run: CONSOLE_PASSWORD=$(grep ^CONSOLE_PASSWORD infra/.env | cut -d= -f2) python -m pytest -q tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py

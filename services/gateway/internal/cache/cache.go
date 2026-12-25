@@ -127,6 +127,9 @@ func (c *Cache) NewQuery(team, policy string, r *llm.Request) Query {
 	return q
 }
 
+// Key is the same for two requests only if they ask the same thing word for word.
+func (q Query) Key() string { return q.scope + ":" + q.id }
+
 func (q Query) entry(id string) string { return "cache:e:" + q.scope + ":" + id }
 func (q Query) list() string           { return "cache:q:" + q.scope }
 

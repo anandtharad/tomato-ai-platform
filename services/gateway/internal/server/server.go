@@ -56,6 +56,7 @@ type Server struct {
 	retrying chan struct{} // retry budget: a tenth of capacity
 	settles  sync.WaitGroup
 	topics   sync.Map
+	flights  flights
 	reg      *prometheus.Registry
 	requests *prometheus.CounterVec
 	overhead prometheus.Histogram
