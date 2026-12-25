@@ -286,8 +286,8 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.TTL != nil {
-		if t.CacheTTLSeconds = *in.TTL; t.CacheTTLSeconds < 1 || t.CacheTTLSeconds > int(cache.MaxTTL.Seconds()) {
-			bad("cache_ttl_seconds", fmt.Sprintf("cache_ttl_seconds must be between 1 and %d.", int(cache.MaxTTL.Seconds())))
+		if t.CacheTTLSeconds = *in.TTL; t.CacheTTLSeconds < 1 || t.CacheTTLSeconds > int(store.MaxCacheTTL.Seconds()) {
+			bad("cache_ttl_seconds", fmt.Sprintf("cache_ttl_seconds must be between 1 and %d.", int(store.MaxCacheTTL.Seconds())))
 			return
 		}
 	}

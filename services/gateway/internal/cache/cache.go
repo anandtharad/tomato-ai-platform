@@ -27,8 +27,6 @@ const (
 	// answers, two thirds fewer wrong ones.
 	DefaultThreshold = 0.9
 
-	MaxTTL = 72 * time.Hour // answers are text, and texts are kept three days at most
-
 	minCosine  = 0.7 // below this two questions are not worth judging
 	scopeSize  = 300 // questions compared per team and setting, newest first
 	maxJudged  = 2

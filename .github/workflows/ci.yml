@@ -30,7 +30,7 @@ jobs:
         env: {BASE_URL: "http://localhost"}
       - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_guardrails.py tests/conformance/test_strict.py
         env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090", STRICT: "1"}
-      - run: CONSOLE_PASSWORD=$(grep ^CONSOLE_PASSWORD infra/.env | cut -d= -f2) python -m pytest -q tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py
+      - run: CONSOLE_PASSWORD=$(grep ^CONSOLE_PASSWORD infra/.env | cut -d= -f2) python -m pytest -q tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py
         env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090"}
       - if: failure()
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.mock.yml logs --tail 200

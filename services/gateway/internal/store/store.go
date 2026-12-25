@@ -27,6 +27,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+// MaxCacheTTL: cached answers are text, and texts are kept three days at most.
+const MaxCacheTTL = 72 * time.Hour
+
 type Team struct {
 	ID, Slug, Policy string
 	BudgetMicro      int64
@@ -202,12 +205,7 @@ func (s *Store) lookup(slug, label string, n int) (*prompt.Version, error) {
 // IssueKey makes a key for an internal team, creating the team if needed.
 // The caller revokes it when done.
 func (s *Store) IssueKey(ctx context.Context, slug string, budgetMicro int64, rpm int) (id, token string, err error) {
-	idb := make([]byte, 6)
-	if _, err := rand.Read(idb); err != nil {
-		return "", "", err
-	}
-	id = hex.EncodeToString(idb)
-	secret, err := randomSecret(32)
+	id, secret, err := newKey()
 	if err != nil {
 		return "", "", err
 	}
@@ -221,10 +219,9 @@ func (s *Store) IssueKey(ctx context.Context, slug string, budgetMicro int64, rp
 		if _, err := tx.Exec(ctx, "DELETE FROM api_keys WHERE team_id = $1 AND created_at < now() - interval '12 hours'", team); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "INSERT INTO api_keys (key_id, team_id, secret_hmac, rpm) VALUES ($1,$2,$3,$4)", id, team, s.hash(secret), rpm)
-		return err
+		return s.insertKey(ctx, tx, id, team, secret, rpm)
 	})
-	return id, "tmt_live_" + id + "_" + secret, err
+	return id, keyToken(id, secret), err
 }
 
 func (s *Store) RevokeKey(ctx context.Context, id string) error {
@@ -331,14 +328,9 @@ func randomSecret(n int) (string, error) {
 	return string(b), nil
 }
 
-// CreateTeam stores a team with one key and returns the only copy of the token.
+// CreateTeam makes a team and its first key.
 func (s *Store) CreateTeam(ctx context.Context, t Team, rpm int) (Team, string, error) {
-	idb := make([]byte, 6)
-	if _, err := rand.Read(idb); err != nil {
-		return t, "", err
-	}
-	id := hex.EncodeToString(idb)
-	secret, err := randomSecret(32)
+	id, secret, err := newKey()
 	if err != nil {
 		return t, "", err
 	}
@@ -354,11 +346,35 @@ func (s *Store) CreateTeam(ctx context.Context, t Team, rpm int) (Team, string, 
 			t.Slug, t.Policy, t.BudgetMicro, t.TokenBudget, t.HardStop, t.BlockedTopics, t.PIIStrict, t.Cache, t.CacheThreshold, t.CacheTTLSeconds).Scan(&t.ID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "INSERT INTO api_keys (key_id, team_id, secret_hmac, rpm) VALUES ($1,$2,$3,$4)", id, t.ID, s.hash(secret), rpm)
-		return err
+		return s.insertKey(ctx, tx, id, t.ID, secret, rpm)
 	})
 	if err != nil {
 		return t, "", err
 	}
-	return t, "tmt_live_" + id + "_" + secret, s.Reload(ctx)
+	return t, keyToken(id, secret), s.Reload(ctx)
 }
+
+// AddKey gives a team another key. The token is shown once and never stored.
+func (s *Store) AddKey(ctx context.Context, tx pgx.Tx, team string, rpm int) (id, tok string, err error) {
+	id, secret, err := newKey()
+	if err != nil {
+		return "", "", err
+	}
+	return id, keyToken(id, secret), s.insertKey(ctx, tx, id, team, secret, rpm)
+}
+
+func (s *Store) insertKey(ctx context.Context, tx pgx.Tx, id, team, secret string, rpm int) error {
+	_, err := tx.Exec(ctx, "INSERT INTO api_keys (key_id, team_id, secret_hmac, rpm) VALUES ($1,$2,$3,$4)", id, team, s.hash(secret), rpm)
+	return err
+}
+
+func newKey() (id, secret string, err error) {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	secret, err = randomSecret(32)
+	return hex.EncodeToString(b), secret, err
+}
+
+func keyToken(id, secret string) string { return "tmt_live_" + id + "_" + secret }
