@@ -11,7 +11,7 @@ services:
       gateway: {condition: service_healthy}
 
   gateway:
-    build: {context: .., target: gateway}
+    build: {context: ../services/gateway, target: gateway}
     restart: unless-stopped
     stop_grace_period: 30s
     deploy: {replicas: 2}
@@ -42,7 +42,7 @@ services:
 
   # Drains the trace queue into Postgres and serves /dashboard/.
   console:
-    build: {context: .., target: console}
+    build: {context: ../services/gateway, target: console}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
