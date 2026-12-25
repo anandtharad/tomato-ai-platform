@@ -5,7 +5,7 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
 1. Sign in at [railway.com](https://railway.com) with the GitHub account that owns this repository.
 2. **New Project → Deploy from GitHub repo →** `tomato-ai-platform`.
 3. In the project, add **Database → PostgreSQL**, then **Database → Redis**.
-4. Open the `tomato-ai-platform` service. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key.
+4. Open the `tomato-ai-platform` service. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key. `CONSOLE_PASSWORD` protects the dashboard and needs 12 or more characters.
 
    ```
    DATABASE_URL=${{Postgres.DATABASE_URL}}
@@ -14,12 +14,15 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
    GROQ_API_KEY=
    GOOGLE_API_KEY=
    OPENROUTER_API_KEY=
+   CONSOLE_PASSWORD=
    EVAL_HOOKS_ENABLED=true
    CHAOS_ENABLED=true
    GLOBAL_DAILY_CAP_INR=500
    ```
 5. **Settings → Networking → Generate Domain.**
-6. Check it: `curl https://<domain>/readyz` should list your providers with `"upstream":"live"`.
+6. Check it: `curl https://<domain>/readyz` should list your providers with `"upstream":"live"`. The dashboard is at `https://<domain>/dashboard/`; any username works.
+
+With `CONSOLE_PASSWORD` set, the gateway also runs trace storage and the dashboard, which saves a service. To run them separately, deploy the repository again with the start command `/console` and give the password to that service only.
 
 ## Optional: strict PII mode
 

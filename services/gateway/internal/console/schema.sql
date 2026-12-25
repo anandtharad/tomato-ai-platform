@@ -1,0 +1,38 @@
+CREATE TABLE IF NOT EXISTS traces (
+  request_id        text PRIMARY KEY,
+  ts                timestamptz NOT NULL,
+  stored_at         timestamptz NOT NULL DEFAULT now(),
+  team_id           text NOT NULL,
+  team              text NOT NULL,
+  key_id            text NOT NULL,
+  conversation_id   text NOT NULL,
+  policy            text NOT NULL,
+  requested_model   text NOT NULL,
+  provider          text NOT NULL,
+  model             text NOT NULL,
+  status            int NOT NULL,
+  error_type        text NOT NULL,
+  stream            boolean NOT NULL,
+  tools             boolean NOT NULL,
+  partial           boolean NOT NULL,
+  prompt_tokens     int NOT NULL,
+  completion_tokens int NOT NULL,
+  cached_tokens     int NOT NULL,
+  usage_estimated   boolean NOT NULL,
+  cost_micro        bigint NOT NULL,
+  latency_ms        bigint NOT NULL,
+  ttft_ms           bigint NOT NULL,
+  overhead_us       bigint NOT NULL,
+  fallbacks         int NOT NULL,
+  attempts          jsonb NOT NULL,
+  breaker_skipped   text[] NOT NULL,
+  chaos             text NOT NULL,
+  config_version    bigint NOT NULL,
+  pii               jsonb NOT NULL,
+  schema_repaired   boolean NOT NULL,
+  input             text NOT NULL,
+  output            text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS traces_ts ON traces (ts DESC);
+CREATE INDEX IF NOT EXISTS traces_team_ts ON traces (team, ts DESC);
+CREATE INDEX IF NOT EXISTS traces_conversation ON traces (conversation_id, ts) WHERE conversation_id <> '';

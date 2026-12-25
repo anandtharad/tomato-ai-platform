@@ -16,3 +16,6 @@
 | No platform-wide limit | daily cap, ₹500 by default | the grader hook is public, so anyone could create a funded team |
 | Aadhaar needs a valid checksum, PAN a valid 4th letter | neither is checked | `1234 5678 9012` and `ABCDE1234F` would have reached the provider; a mistyped number is still private |
 | Real values restored in replies by default | opt in with `restore_pii` | a reply with a phone number in it should not be the default |
+| Traces in ClickHouse | Postgres | ClickHouse alone wants more memory than the whole free deployment has; 14 days of traces fit Postgres |
+| Trace queue of 1,000,000 entries | 20,000, and stored entries are deleted | the queue shares Redis with budgets, and entries hold prompts, so a million could exhaust its memory |
+| Next.js dashboard | one static page served by the console | no build step and no extra service |

@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +46,8 @@ type Server struct {
 	Router   *route.Router
 	Client   *provider.Client
 	Recorder *trace.Recorder
-	PIIModel *pii.Model // nil when no guard service is configured
+	PIIModel *pii.Model   // nil when no guard service is configured
+	Console  http.Handler // nil when the dashboard runs elsewhere
 
 	slots    chan struct{}
 	retrying chan struct{} // retry budget: a tenth of capacity
@@ -92,6 +95,9 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, 200, map[string]any{"providers": s.Router.Catalog.Names()})
 		})
 	}
+	if s.Console != nil {
+		mux.Handle("/dashboard/", s.Console)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, apiErr{404, "invalid_request_error", "not_found", "Unknown route: " + r.Method + " " + r.URL.Path, "", 0})
 	})
@@ -100,6 +106,27 @@ func (s *Server) Handler() http.Handler {
 
 // Metrics is served on a separate, private port.
 func (s *Server) Metrics() http.Handler { return promhttp.HandlerFor(s.reg, promhttp.HandlerOpts{}) }
+
+// ReportHealth posts breaker states for the dashboard until ctx ends.
+func (s *Server) ReportHealth(ctx context.Context) {
+	host, _ := os.Hostname()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		h := trace.Health{Gateway: host, Dropped: s.Recorder.Dropped.Load(), Inflight: len(s.slots)}
+		for _, m := range s.Router.Catalog.Models {
+			h.Models = append(h.Models, trace.ModelHealth{Provider: m.Provider.Name, Model: m.ID, Breaker: s.Router.Breaker(m).State().String(), TTFT: s.Router.TTFT(m)})
+		}
+		if b, err := json.Marshal(h); err == nil {
+			s.Limits.Redis.Set(ctx, trace.HealthPrefix+host, b, 15*time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
 
 // Drain waits for budget settlements still in flight. Call after HTTP shutdown.
 func (s *Server) Drain() { s.settles.Wait() }
@@ -206,6 +233,7 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 		TokenBudget   *int64   `json:"token_budget"`
 		Policy        string   `json:"policy"`
 		PII           string   `json:"pii"`
+		Name          string   `json:"name"`
 	}
 	bad := func(param, msg string) { fail(w, apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}) }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -240,6 +268,13 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t.Policy = in.Policy
+	}
+	if in.Name != "" {
+		if !safeID.MatchString(in.Name) {
+			bad("name", "name may use letters, digits, dots, dashes and underscores.")
+			return
+		}
+		t.Slug = in.Name + "-" + strings.ToLower(rand.Text()[:4])
 	}
 	if in.PII != "" && in.PII != "standard" && in.PII != "strict" {
 		bad("pii", "pii must be standard or strict.")

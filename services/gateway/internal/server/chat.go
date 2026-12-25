@@ -106,6 +106,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Tomato-PII-Redacted", countList(rec.PII))
 	}
 	rec.Input = traceInput(req.Messages)
+	if req.Tomato != nil && safeID.MatchString(req.Tomato.ConversationID) {
+		rec.ConversationID = req.Tomato.ConversationID
+	}
 	rec.RequestedModel = pii.NewVault().Redact(req.Model[:min(len(req.Model), 100)])
 	restore := req.Tomato != nil && req.Tomato.RestorePII && !vault.Empty()
 
