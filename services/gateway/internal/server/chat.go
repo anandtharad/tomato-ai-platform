@@ -1,0 +1,352 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"crypto/rand"
+
+	"tomato/gateway/internal/limits"
+	"tomato/gateway/internal/llm"
+	"tomato/gateway/internal/provider"
+	"tomato/gateway/internal/route"
+	"tomato/gateway/internal/store"
+	"tomato/gateway/internal/trace"
+)
+
+const defaultExpectedOutput = 512
+
+var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	id := "req_" + rand.Text()
+	w.Header().Set("X-Request-Id", id)
+	if cid := r.Header.Get("X-Request-Id"); safeID.MatchString(cid) {
+		w.Header().Set("X-Client-Request-Id", cid)
+	}
+	key := s.auth(r)
+	if key == nil {
+		fail(w, errAuth)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		fail(w, apiErr{429, "rate_limit_error", "gateway_overloaded", "The gateway is at capacity. Retry shortly.", "", time.Second})
+		return
+	}
+	var req llm.Request
+	if e := decode(w, r, &req); e != nil {
+		fail(w, *e)
+		return
+	}
+	policy := key.Team.Policy
+	for _, p := range []string{r.Header.Get("X-Tomato-Policy"), extPolicy(&req)} {
+		if p == "" {
+			continue
+		}
+		if !route.Policies[p] {
+			fail(w, apiErr{400, "invalid_request_error", "invalid_policy", "Policy must be cheapest, fastest or best.", "tomato.policy", 0})
+			return
+		}
+		policy = p
+	}
+	rec := &trace.Record{RequestID: id, Time: start.UTC(), TeamID: key.Team.ID, Team: key.Team.Slug, KeyID: key.ID, Policy: policy,
+		RequestedModel: req.Model, Stream: req.Stream, Tools: len(req.Tools) > 0, ConfigVersion: s.Store.Version()}
+	var waited time.Duration // time spent on providers, not on us
+	defer func() {
+		rec.LatencyMs = time.Since(start).Milliseconds()
+		if rec.OverheadUs == 0 {
+			rec.OverheadUs = (time.Since(start) - waited).Microseconds()
+		}
+		s.overhead.Observe(float64(rec.OverheadUs) / 1e6)
+		s.requests.WithLabelValues(rec.Provider, rec.Model, strconv.Itoa(rec.Status)).Inc()
+		s.Recorder.Send(rec)
+	}()
+	reject := func(e apiErr) {
+		rec.Status, rec.ErrorType = e.status, e.code
+		fail(w, e)
+	}
+
+	if t := s.blockedTopic(key.Team.BlockedTopics, req.Messages); t != "" {
+		reject(apiErr{403, "content_policy_violation", "blocked_topic", fmt.Sprintf("Your team's content policy blocks this topic: %s.", t), "messages", 0})
+		return
+	}
+	plan := s.Router.Plan(&req, policy)
+	if len(plan) == 0 {
+		reject(apiErr{400, "invalid_request_error", "unsupported_combination", "No configured model supports this combination of images, n, tools and response_format.", "", 0})
+		return
+	}
+	chaos := map[string]bool{}
+	if h := r.Header.Get("X-Tomato-Chaos"); s.Chaos && h != "" {
+		chaos = parseChaos(h)
+		rec.Chaos = h[:min(len(h), 200)]
+	}
+
+	dec, e := s.admit(r.Context(), w, key, id, &req, plan)
+	if e != nil {
+		reject(*e)
+		return
+	}
+	var cost int64 // everything owed for this request, failed attempts included
+	var tokens int
+	if dec != nil {
+		defer func() {
+			s.settles.Add(1)
+			go func() {
+				defer s.settles.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := s.Limits.Settle(ctx, key.Team.ID, dec.Period, id, cost, tokens); err != nil {
+					slog.Error("settle failed; spend not recorded", "request_id", id, "micro_inr", cost, "err", err)
+				}
+			}()
+		}()
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.TotalTimeout)
+	defer cancel()
+	out := s.execute(ctx, &req, plan, chaos, rec, &waited, &cost)
+	rec.Fallbacks = max(0, len(rec.Attempts)-1)
+	setAttemptHeaders(w, rec, policy)
+	if out.call == nil {
+		if r.Context().Err() != nil {
+			rec.Status, rec.ErrorType = 499, "client_closed_request"
+			return
+		}
+		reject(finalError(out))
+		return
+	}
+	c := out.call
+	defer c.close()
+	rec.Provider, rec.Model, rec.TTFTMs = c.model.Provider.Name, c.model.ID, c.ttft.Milliseconds()
+	overhead := time.Since(start) - waited
+	w.Header().Set("X-Tomato-Provider", rec.Provider)
+	w.Header().Set("X-Tomato-Model", rec.Model)
+	w.Header().Set("X-Tomato-Overhead-Ms", fmt.Sprintf("%.2f", float64(overhead.Microseconds())/1000))
+
+	account := func() llm.Usage {
+		u, est := usageOf(c, &req)
+		if est {
+			s.guessed.Inc()
+		}
+		micro := c.model.CostMicroINR(u, s.FXInrPerUSD)
+		cost += micro
+		tokens = u.TotalTokens
+		rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated, rec.CostMicroINR = u.PromptTokens, u.CompletionTokens, est, cost
+		rec.CachedTokens, _ = u.Cached()
+		s.cost.WithLabelValues(rec.Provider, rec.Model).Add(inr(micro))
+		return u
+	}
+	reply := replyMeta{ID: "chatcmpl-" + strings.TrimPrefix(id, "req_"), Created: start.Unix(), Model: rec.Model}
+	rec.Status = 200
+	if req.Stream {
+		s.stream(w, r, &req, c, rec, reply, account)
+		return
+	}
+	c.report(route.Success)
+	u := account()
+	writeJSON(w, 200, map[string]any{"id": reply.ID, "object": "chat.completion", "created": reply.Created, "model": reply.Model,
+		"choices": c.agg.Result(), "usage": u, "x_tomato": s.extra(rec)})
+}
+
+func extPolicy(r *llm.Request) string {
+	if r.Tomato == nil {
+		return ""
+	}
+	return r.Tomato.Policy
+}
+
+type replyMeta struct {
+	ID      string
+	Created int64
+	Model   string
+}
+
+func (s *Server) extra(rec *trace.Record) map[string]any {
+	return map[string]any{"request_id": rec.RequestID, "provider": rec.Provider, "policy": rec.Policy, "attempts": rec.Attempts,
+		"fallbacks": rec.Fallbacks, "cost_inr": inr(rec.CostMicroINR), "usage_estimated": rec.UsageEstimated}
+}
+
+func setAttemptHeaders(w http.ResponseWriter, rec *trace.Record, policy string) {
+	parts := make([]string, len(rec.Attempts))
+	for i, a := range rec.Attempts {
+		parts[i] = a.Provider + ":" + a.Outcome
+	}
+	h := w.Header()
+	h.Set("X-Tomato-Policy", policy)
+	h.Set("X-Tomato-Attempts", strings.Join(parts, ";"))
+	h.Set("X-Tomato-Fallbacks", strconv.Itoa(rec.Fallbacks))
+	if len(rec.BreakerSkipped) > 0 {
+		h.Set("X-Tomato-Breaker-Skipped", strings.Join(rec.BreakerSkipped, ";"))
+	}
+}
+
+// admit applies rate limit and budgets. A nil Decision means Redis was down and
+// the request was let through because its team has no hard budget.
+func (s *Server) admit(ctx context.Context, w http.ResponseWriter, key *store.Key, id string, req *llm.Request, plan []*provider.Model) (*limits.Decision, *apiErr) {
+	t := key.Team
+	in, out := req.EstimateInput(), defaultExpectedOutput
+	if n := req.MaxOut(); n > 0 {
+		out = min(n, 2*defaultExpectedOutput)
+	}
+	out *= req.Choices()
+	guess := llm.Usage{PromptTokens: in, CompletionTokens: out, TotalTokens: in + out}
+	// Hold enough for the first choice and the first fallback, whichever costs more.
+	est := plan[0].CostMicroINR(guess, s.FXInrPerUSD)
+	if len(plan) > 1 {
+		est = max(est, plan[1].CostMicroINR(guess, s.FXInrPerUSD))
+	}
+	rctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	d, err := s.Limits.Admit(rctx, limits.Ask{TeamID: t.ID, KeyID: key.ID, RequestID: id, RPM: key.RPM, EstMicro: est,
+		EstTokens: in + out, BudgetMicro: t.BudgetMicro, TokenBudget: t.TokenBudget, HardStop: t.HardStop})
+	if err != nil {
+		slog.Error("limits unavailable", "err", err)
+		if (t.HardStop && (t.BudgetMicro >= 0 || t.TokenBudget >= 0)) || s.Limits.GlobalCap >= 0 {
+			return nil, &apiErr{503, "server_error", "budget_unavailable", "Budgets cannot be checked right now, so the request was not sent.", "", time.Second}
+		}
+		return nil, nil
+	}
+	h := w.Header()
+	h.Set("X-RateLimit-Limit-Requests", strconv.Itoa(key.RPM))
+	h.Set("X-RateLimit-Remaining-Requests", strconv.Itoa(d.RemainingReqs))
+	if t.BudgetMicro >= 0 {
+		h.Set("X-Tomato-Budget-Remaining-Inr", fmt.Sprintf("%.4f", inr(max(0, t.BudgetMicro-d.SpentMicro))))
+	}
+	untilReset := time.Until(s.Limits.PeriodEnd())
+	switch d.Verdict {
+	case "ok":
+		return &d, nil
+	case "rate":
+		h.Set("X-RateLimit-Reset-Requests", d.RetryAfter.String())
+		return nil, &apiErr{429, "rate_limit_error", "rate_limit_exceeded", fmt.Sprintf("Rate limit reached: %d requests per minute for this key. Retry in %s.", key.RPM, d.RetryAfter), "", d.RetryAfter}
+	case "budget":
+		return nil, &apiErr{429, "budget_exceeded", "budget_exceeded", fmt.Sprintf("Team budget of ₹%.4f for %s is used up or fully reserved (spent ₹%.4f).", inr(t.BudgetMicro), d.Period, inr(d.SpentMicro)), "", untilReset}
+	case "tokens":
+		return nil, &apiErr{429, "budget_exceeded", "token_budget_exceeded", fmt.Sprintf("Team budget of %d tokens for %s is used up or fully reserved.", t.TokenBudget, d.Period), "", untilReset}
+	case "global":
+		return nil, &apiErr{429, "budget_exceeded", "platform_spend_cap", "The platform's daily spend cap has been reached.", "", time.Hour}
+	}
+	return nil, &apiErr{500, "server_error", "internal_error", "Unexpected limiter reply.", "", 0}
+}
+
+func finalError(o outcome) apiErr {
+	switch {
+	case o.allChaos:
+		return apiErr{503, "server_error", "all_providers_unavailable", "Every provider is failing for this request (X-Tomato-Chaos).", "", 0}
+	case o.err == nil:
+		return apiErr{503, "server_error", "all_providers_unavailable", "No provider is available.", "", 5 * time.Second}
+	case o.err.Status == 400 || o.err.Status == 413 || o.err.Status == 422:
+		return apiErr{o.err.Status, "invalid_request_error", "provider_rejected_request", o.err.Message, "", 0}
+	case o.err.Status == 429:
+		return apiErr{429, "rate_limit_error", "providers_rate_limited", "Every provider is rate limiting us.", "", max(o.err.RetryAfter, time.Second)}
+	case o.err.Outcome == "timeout":
+		return apiErr{504, "server_error", "provider_timeout", "Every provider timed out.", "", 0}
+	}
+	return apiErr{502, "server_error", "provider_error", "Every provider failed. Last error: " + o.err.Outcome + ".", "", time.Second}
+}
+
+func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request, c *call, rec *trace.Record, meta replyMeta, account func() llm.Usage) {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(200)
+	rc := http.NewResponseController(w)
+	begin := time.Now()
+	waitedBefore := *c.waited
+	head := time.Since(rec.Time) - *c.waited
+	includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
+
+	send := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		if _, err = w.Write(append(append([]byte("data: "), b...), '\n', '\n')); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
+	frame := func(choices []llm.ChunkChoice) map[string]any {
+		f := map[string]any{"id": meta.ID, "object": "chat.completion.chunk", "created": meta.Created, "model": meta.Model, "choices": choices}
+		if includeUsage {
+			f["usage"] = nil
+		}
+		return f
+	}
+	started := map[int]bool{}
+	emit := func(ch llm.Chunk) error {
+		keep := ch.Choices[:0:0]
+		for _, x := range ch.Choices {
+			d := x.Delta
+			d.Role = ""
+			if !started[x.Index] {
+				d.Role, started[x.Index] = "assistant", true
+			} else if x.FinishReason == nil && d.Content == nil && d.Refusal == nil && len(d.ToolCalls) == 0 {
+				continue
+			}
+			x.Delta = d
+			keep = append(keep, x)
+		}
+		if len(keep) == 0 {
+			return nil
+		}
+		return send(frame(keep))
+	}
+
+	var err error
+	for _, ch := range c.early {
+		if err = emit(ch); err != nil {
+			break
+		}
+	}
+	clientGone := err != nil
+	for err == nil {
+		var ch llm.Chunk
+		if ch, err = c.next(); err != nil {
+			break
+		}
+		if err = emit(ch); err != nil {
+			clientGone = true
+		}
+	}
+	clientGone = clientGone || r.Context().Err() != nil
+	rec.OverheadUs = (head + time.Since(begin) - (*c.waited - waitedBefore)).Microseconds()
+	u := account()
+	switch {
+	case clientGone:
+		c.report(route.Neutral)
+		rec.Partial, rec.Status, rec.ErrorType = true, 499, "client_closed_request"
+		return
+	case errors.Is(err, io.EOF) && c.agg.Finished(req.Choices()):
+		c.report(route.Success)
+		if includeUsage {
+			f := frame([]llm.ChunkChoice{})
+			f["usage"], f["x_tomato"] = u, s.extra(rec)
+			_ = send(f)
+		}
+	default:
+		// Bytes are already out, so another provider cannot take over.
+		pe := asProviderError(err)
+		c.report(route.Failure)
+		rec.Partial, rec.ErrorType = true, "provider_stream_interrupted"
+		rec.Attempts[len(rec.Attempts)-1].Outcome = "interrupted_" + pe.Outcome
+		_ = send(apiErr{502, "server_error", "provider_stream_interrupted", "The provider failed part-way through the response. Retry the request.", "", 0}.body())
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	_ = rc.Flush()
+}

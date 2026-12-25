@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"tomato/gateway/internal/limits"
+	"tomato/gateway/internal/provider"
+	"tomato/gateway/internal/route"
+	"tomato/gateway/internal/server"
+	"tomato/gateway/internal/store"
+	"tomato/gateway/internal/trace"
+)
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func number(k string, def float64) float64 {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		slog.Error("not a number", "variable", k)
+		os.Exit(1)
+	}
+	return n
+}
+
+func ms(k string, def float64) time.Duration {
+	return time.Duration(number(k, def)) * time.Millisecond
+}
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	if err := run(); err != nil {
+		slog.Error("gateway stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	catalog, err := provider.Load(os.Getenv("CATALOG_PATH"), os.Getenv("MOCK_LLM_URL"))
+	if err != nil {
+		return err
+	}
+	if catalog.Mock {
+		slog.Warn("MOCK MODE: no real model is being called")
+	}
+	st, err := store.Open(ctx, os.Getenv("DATABASE_URL"), os.Getenv("KEY_PEPPER"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	go st.Watch(ctx)
+
+	opt, err := redis.ParseURL(env("REDIS_URL", "redis://localhost:6379/0"))
+	if err != nil {
+		return err
+	}
+	opt.PoolSize = 100
+	rdb := redis.NewClient(opt)
+	defer rdb.Close()
+
+	globalCap := int64(-1)
+	if v := number("GLOBAL_DAILY_CAP_INR", 500); v >= 0 {
+		globalCap = int64(v * 1e6)
+	}
+	recorder := trace.NewRecorder(rdb, 8192)
+	go recorder.Run()
+	s := server.New(&server.Server{
+		Config: server.Config{
+			FXInrPerUSD: number("INR_PER_USD", 92.95), EvalHooks: os.Getenv("EVAL_HOOKS_ENABLED") == "true",
+			Chaos: env("CHAOS_ENABLED", "true") == "true", MaxInflight: int(number("MAX_INFLIGHT", 2000)),
+			TTFTTimeout: ms("TTFT_TIMEOUT_MS", 8000), IdleTimeout: ms("IDLE_TIMEOUT_MS", 20000), TotalTimeout: ms("TOTAL_TIMEOUT_MS", 120000),
+		},
+		Store: st, Limits: &limits.Limiter{Redis: rdb, GlobalCap: globalCap, Now: time.Now},
+		Router: route.New(catalog, time.Now), Client: provider.NewClient(), Recorder: recorder,
+	})
+
+	api := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
+	metrics := &http.Server{Addr: env("METRICS_ADDR", ":9090"), Handler: s.Metrics(), ReadHeaderTimeout: 5 * time.Second}
+	errs := make(chan error, 2)
+	for _, srv := range []*http.Server{api, metrics} {
+		go func() {
+			if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				errs <- err
+			}
+		}()
+	}
+	slog.Info("gateway ready", "addr", api.Addr, "providers", catalog.Names())
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+	}
+	// Let streams finish, then make sure every rupee and trace is written.
+	drain, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	err = api.Shutdown(drain)
+	s.Drain()
+	if err == nil {
+		recorder.Close()
+	}
+	_ = metrics.Close()
+	return err
+}

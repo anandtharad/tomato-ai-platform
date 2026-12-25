@@ -1,0 +1,121 @@
+// Package trace ships one record per request to a Redis Stream without ever
+// making a request wait.
+package trace
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	Stream    = "stream:traces"
+	maxLen    = 1_000_000
+	batchSize = 200
+	batchWait = 20 * time.Millisecond
+)
+
+type Attempt struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Outcome  string `json:"outcome"`
+	Ms       int64  `json:"ms"`
+}
+
+// Record holds metadata only. Prompts and outputs are not recorded until PII
+// redaction exists.
+type Record struct {
+	RequestID        string    `json:"request_id"`
+	Time             time.Time `json:"ts"`
+	TeamID           string    `json:"team_id"`
+	Team             string    `json:"team"`
+	KeyID            string    `json:"key_id"`
+	Policy           string    `json:"policy"`
+	RequestedModel   string    `json:"requested_model"`
+	Provider         string    `json:"provider"`
+	Model            string    `json:"model"`
+	Status           int       `json:"status"`
+	ErrorType        string    `json:"error_type,omitempty"`
+	Stream           bool      `json:"stream"`
+	Tools            bool      `json:"tools"`
+	Partial          bool      `json:"partial"`
+	PromptTokens     int       `json:"prompt_tokens"`
+	CompletionTokens int       `json:"completion_tokens"`
+	CachedTokens     int       `json:"cached_tokens"`
+	UsageEstimated   bool      `json:"usage_estimated"`
+	CostMicroINR     int64     `json:"cost_micro_inr"`
+	LatencyMs        int64     `json:"latency_ms"`
+	TTFTMs           int64     `json:"ttft_ms"`
+	OverheadUs       int64     `json:"overhead_us"`
+	Fallbacks        int       `json:"fallbacks"`
+	Attempts         []Attempt `json:"attempts"`
+	BreakerSkipped   []string  `json:"breaker_skipped,omitempty"`
+	Chaos            string    `json:"chaos,omitempty"`
+	ConfigVersion    int64     `json:"config_version"`
+}
+
+type Recorder struct {
+	redis   redis.UniversalClient
+	ch      chan *Record
+	done    chan struct{}
+	Dropped atomic.Int64
+}
+
+func NewRecorder(r redis.UniversalClient, size int) *Recorder {
+	return &Recorder{redis: r, ch: make(chan *Record, size), done: make(chan struct{})}
+}
+
+// Send never blocks: if the buffer is full the record is dropped and counted.
+func (r *Recorder) Send(rec *Record) {
+	select {
+	case r.ch <- rec:
+	default:
+		r.Dropped.Add(1)
+	}
+}
+
+// Close flushes what is buffered. No Send may follow it.
+func (r *Recorder) Close() { close(r.ch); <-r.done }
+
+func (r *Recorder) Run() {
+	defer close(r.done)
+	for first := range r.ch {
+		batch := append(make([]*Record, 0, batchSize), first)
+		timer := time.NewTimer(batchWait)
+	fill:
+		for len(batch) < batchSize {
+			select {
+			case rec, ok := <-r.ch:
+				if !ok {
+					break fill
+				}
+				batch = append(batch, rec)
+			case <-timer.C:
+				break fill
+			}
+		}
+		timer.Stop()
+		r.flush(batch)
+	}
+}
+
+func (r *Recorder) flush(batch []*Record) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	pipe := r.redis.Pipeline()
+	for _, rec := range batch {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			continue
+		}
+		pipe.XAdd(ctx, &redis.XAddArgs{Stream: Stream, MaxLen: maxLen, Approx: true, Values: []any{"d", b}})
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		r.Dropped.Add(int64(len(batch)))
+		slog.Warn("traces dropped", "count", len(batch), "err", err)
+	}
+}

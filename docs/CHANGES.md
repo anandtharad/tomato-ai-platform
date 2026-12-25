@@ -1,0 +1,16 @@
+# Where the build departs from the plan
+
+| Plan | Built | Why |
+|---|---|---|
+| gpt-4.1, Claude 4.5, Gemini 2.x, Llama on Groq | current models | several were retired or repriced by December 2026 |
+| Bespoke Gemini adapter | Google's OpenAI-compatible endpoint | one less adapter; quirks are flags in the catalog |
+| JSON on Claude by prefill | native structured outputs | prefill is now rejected |
+| Budget hold released by a key's TTL | holds tracked one by one, expired ones swept | the TTL would not have reduced the `reserved` counter, so each crash would have shrunk the budget for the month |
+| GCRA rate limit | sliding log | GCRA with a burst allows up to twice the limit in the first minute |
+| Breaker opens on ratio only | also on 5 straight failures | at low traffic 20 samples in 10 s never arrive, so a dead provider would never be rested |
+| Chaos removes providers silently | recorded as a failed attempt | the fallback should be visible in headers and traces |
+| Provider 400 is final | one other provider is tried | a 400 is often one provider's quirk |
+| Non-streaming calls passed through | always streamed upstream | hangs are caught at the first token, and mid-answer failures can still fall back |
+| Redis pub/sub and Postgres NOTIFY | NOTIFY, a 10 s poll, and a check on unknown keys | one mechanism fewer; a new key works at once on every replica |
+| Redis Stack, two databases in one instance | plain Redis; the cache gets its own instance | eviction policy is per instance, so a cache sharing it could evict budgets |
+| No platform-wide limit | daily cap, ₹500 by default | the grader hook is public, so anyone could create a funded team |

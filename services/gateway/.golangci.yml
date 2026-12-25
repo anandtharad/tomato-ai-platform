@@ -1,0 +1,7 @@
+version: "2"
+linters:
+  settings:
+    errcheck:
+      exclude-functions: [(io.Closer).Close, (*github.com/redis/go-redis/v9.baseClient).Close, (*github.com/jackc/pgx/v5.Conn).Close, fmt.Fprint, fmt.Fprintf]
+    staticcheck:
+      checks: [all, -QF1001, -ST1000, -ST1003, -ST1020, -ST1021, -ST1022]

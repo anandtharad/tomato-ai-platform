@@ -1,0 +1,32 @@
+name: ci
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    services:
+      redis: {image: "redis:7.4-alpine", ports: ["6379:6379"]}
+    defaults: {run: {working-directory: services/gateway}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.24", cache-dependency-path: services/gateway/go.sum}
+      - run: go vet ./...
+      - run: go test -race ./...
+        env: {TEST_REDIS_URL: "redis://localhost:6379/0"}
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r tests/conformance/requirements.txt
+      - run: make env mock
+      - run: python -m pytest -q -n 4 tests/conformance/test_contract.py
+        env: {BASE_URL: "http://localhost"}
+      - run: python -m pytest -q tests/conformance/test_faults.py
+        env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090"}
+      - if: failure()
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.mock.yml logs --tail 200
