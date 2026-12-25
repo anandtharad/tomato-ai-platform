@@ -133,9 +133,65 @@ func TestRateIsExact(t *testing.T) {
 	}
 }
 
+func TestPlatformCap(t *testing.T) {
+	l, tm := limiter(t), team(t)
+	now := time.Now().AddDate(0, 0, int(time.Now().UnixNano()%100000)+400) // a day nobody else has spent on
+	l.Now = func() time.Time { return now }
+	l.GlobalCap = 50
+	if v := admit(t, l, ask(tm, "a")).Verdict; v != "ok" {
+		t.Fatal(v)
+	}
+	settle(t, l, tm, "a", 60)
+	if v := admit(t, l, ask(tm+"other", "b")).Verdict; v != "global" {
+		t.Fatal("our own spending must count at once:", v)
+	}
+	other := &Limiter{Redis: l.Redis, GlobalCap: 50, Now: l.Now}
+	if v := admit(t, other, ask(tm+"other", "b")).Verdict; v != "global" {
+		t.Fatal("another gateway must see it:", v)
+	}
+}
+
+func TestScriptsSurviveARedisRestart(t *testing.T) {
+	l, tm := limiter(t), team(t)
+	admit(t, l, ask(tm, "a"))
+	if err := l.Redis.ScriptFlush(context.Background()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, l, tm, "a", 5)
+	if u, _ := l.Usage(context.Background(), tm); u.SpentMicro != 5 || u.ReservedMicro != 0 {
+		t.Fatalf("%+v", u)
+	}
+}
+
 func TestPeriodIsIndian(t *testing.T) {
 	l := &Limiter{Now: func() time.Time { return time.Date(2026, 12, 31, 19, 0, 0, 0, time.UTC) }}
 	if l.Period() != "2027-01" || !l.PeriodEnd().Equal(time.Date(2027, 1, 31, 18, 30, 0, 0, time.UTC)) {
 		t.Fatal(l.Period(), l.PeriodEnd().UTC())
 	}
+}
+
+// One operation is a whole request: admit, then settle.
+func BenchmarkRequest(b *testing.B) {
+	url := os.Getenv("TEST_REDIS_URL")
+	if url == "" {
+		b.Skip("TEST_REDIS_URL not set")
+	}
+	opt, _ := redis.ParseURL(url)
+	l := &Limiter{Redis: redis.NewClient(opt), GlobalCap: -1, Now: time.Now}
+	var n atomic.Int64
+	run := fmt.Sprint(time.Now().UnixNano())
+	b.SetParallelism(256)
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			i := n.Add(1)
+			a := ask(fmt.Sprint(run, "-", i%200), fmt.Sprint(i))
+			a.BudgetMicro = 1e12
+			if _, err := l.Admit(context.Background(), a); err != nil {
+				b.Error(err)
+			}
+			if err := l.Settle(context.Background(), a.TeamID, l.Period(), a.RequestID, 5, 10); err != nil {
+				b.Error(err)
+			}
+		}
+	})
 }

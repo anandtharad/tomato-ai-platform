@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"hash/fnv"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,7 +20,11 @@ func Differ(a, b string) string {
 	if !slices.Equal(marks(a), marks(b)) {
 		return "numbers, names or quotes"
 	}
-	x, y := words(a), words(b)
+	return differ(words(a), words(b))
+}
+
+// differ compares the wording of two questions that name the same things.
+func differ(x, y []string) string {
 	if negations(x) != negations(y) {
 		return "negation"
 	}
@@ -35,6 +40,16 @@ func Differ(a, b string) string {
 	return ""
 }
 
+// fingerprint is equal for two questions only if their marks are, so most
+// lookalikes are told apart by comparing one number.
+func fingerprint(s string) uint64 {
+	h := fnv.New64a()
+	for _, m := range marks(s) {
+		_, _ = h.Write([]byte(m + "\x00"))
+	}
+	return h.Sum64()
+}
+
 func nonLatin(s string) bool {
 	for _, r := range s {
 		if r > 0x24F && unicode.IsLetter(r) {
@@ -47,6 +62,7 @@ func nonLatin(s string) bool {
 var (
 	quoted  = regexp.MustCompile(`"[^"]+"|“[^”]+”|(?:^|\s)'[^']+'`)
 	numeric = regexp.MustCompile(`\d`)
+	word    = regexp.MustCompile(`[\pL\pN'’]+`)
 	token   = regexp.MustCompile(`\[[A-Z]+_\d+\]|[\pL\pN][\pL\pN'’._/:,-]*`)
 	numword = map[string]string{"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
 		"first": "1", "second": "2", "third": "3", "half": "0.5", "double": "2x", "hundred": "100", "thousand": "1000", "lakh": "100000", "crore": "10000000"}
@@ -79,7 +95,7 @@ func marks(s string) []string {
 
 func words(s string) []string {
 	var out []string
-	for _, w := range regexp.MustCompile(`[\pL\pN'’]+`).FindAllString(strings.ToLower(s), -1) {
+	for _, w := range word.FindAllString(strings.ToLower(s), -1) {
 		out = append(out, strings.TrimSuffix(strings.ReplaceAll(w, "’", "'"), "'s"))
 	}
 	return out

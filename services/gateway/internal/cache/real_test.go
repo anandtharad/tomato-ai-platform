@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"testing"
+	"time"
 )
 
 // Public datasets, prepared by testdata/real.py. Two ask "do these mean the
@@ -86,54 +86,42 @@ func TestRealData(t *testing.T) {
 	read("streams.json", &streams)
 	for name, list := range streams {
 		t.Run(name, func(t *testing.T) {
-			type item struct {
-				text, intent string
-				vector       []byte
-			}
-			var kept []item
+			intents := map[string]string{}
+			past := &scope{}
 			var hits, wrong [6]int
 			vecHits, vecWrong := 0, 0
-			for _, x := range list {
-				q := item{x[0].(string), fmt.Sprint(x[1]), m.Embed(x[0].(string))}
-				type near struct {
-					item
-					s float64
-				}
-				var found []near
-				for i := len(kept) - 1; i >= max(0, len(kept)-scopeSize); i-- {
-					if s := Similarity(q.vector, kept[i].vector); s >= minCosine {
-						found = append(found, near{kept[i], s})
-					}
-				}
-				sort.SliceStable(found, func(i, j int) bool { return found[i].s > found[j].s })
-				if len(found) > 0 && found[0].s >= 0.9 {
-					if vecHits++; found[0].intent != q.intent {
+			for n, x := range list {
+				text, intent, id := x[0].(string), fmt.Sprint(x[1]), fmt.Sprint(n)
+				v := m.Embed(text)
+				if near := past.nearest(v); near >= 0 && Similarity(v, past.vector(near)) >= 0.9 {
+					if vecHits++; intents[past.questions[near].id] != intent {
 						vecWrong++
 					}
 				}
 				var done [6]bool
 				judged := 0
-				for _, f := range found[:min(len(found), 8)] {
-					if Differ(q.text, f.text) != "" {
+				for _, f := range past.find(v, fingerprint(text), time.Hour, 8) {
+					if Differ(text, f.text) != "" {
 						continue
 					}
 					if judged++; judged > maxJudged {
 						break
 					}
-					p := judge(q.text, f.text)
+					p := judge(text, f.text)
 					for i, th := range thresholds {
 						if p >= th && !done[i] {
 							done[i] = true
-							if hits[i]++; f.intent != q.intent {
+							if hits[i]++; intents[f.id] != intent {
 								wrong[i]++
 								if th == DefaultThreshold {
-									t.Logf("  wrong intent %.2f: %q answered with %q", p, q.text, f.text)
+									t.Logf("  wrong intent %.2f: %q answered with %q", p, text, f.text)
 								}
 							}
 						}
 					}
 				}
-				kept = append(kept, q)
+				intents[id] = intent
+				past.add(question{id, text, fingerprint(text), time.Now()}, v)
 			}
 			t.Logf("%d questions, each compared with the %d before it", len(list), scopeSize)
 			t.Logf("vectors alone at 0.9: %d reused, %d for another intent", vecHits, vecWrong)
@@ -142,4 +130,23 @@ func TestRealData(t *testing.T) {
 			}
 		})
 	}
+}
+
+// nearest is the closest question by vectors alone, for comparison.
+func (s *scope) nearest(v []byte) int {
+	best, at := -2.0, -1
+	for i := range s.questions {
+		if c := Similarity(v, s.vector(i)); c > best {
+			best, at = c, i
+		}
+	}
+	return at
+}
+
+func (s *scope) vector(i int) []byte {
+	out := make([]byte, dim)
+	for j, x := range s.rows[i*dim : (i+1)*dim] {
+		out[j] = byte(x)
+	}
+	return out
 }

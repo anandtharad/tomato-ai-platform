@@ -106,8 +106,8 @@ func NewClient() *Client {
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   3 * time.Second,
-		MaxIdleConns:          1000,
-		MaxIdleConnsPerHost:   250,
+		MaxIdleConns:          4000,
+		MaxIdleConnsPerHost:   2000, // matters only for providers without HTTP/2
 		IdleConnTimeout:       90 * time.Second,
 		ForceAttemptHTTP2:     true,
 		ExpectContinueTimeout: time.Second,
