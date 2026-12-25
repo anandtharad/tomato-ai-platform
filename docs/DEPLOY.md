@@ -24,6 +24,20 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
 
 With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the dashboard, which saves a service. To run them separately, deploy the repository again with the start command `/console`, the same `DATABASE_URL`, `REDIS_URL` and `KEY_PEPPER`, the password, and `GATEWAY_URL` pointing at the gateway.
 
+## The refund agent
+
+1. In the same project, **New → GitHub Repo → `tomato-ai-platform`** again. Rename the new service `agent`.
+2. In `agent`: **Settings → Root Directory** → `services/agent`.
+3. Add these variables, with your gateway's domain:
+
+   ```
+   GATEWAY_URL=https://<gateway domain>
+   AGENT_PASSWORD=
+   ```
+
+   `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
+4. **Settings → Networking → Generate Domain.** Each run makes 2 to 4 model calls.
+
 ## Optional: strict PII mode
 
 Needs about 400 MB of memory, so it fits the trial's 1 GB per service but is tight on the Free plan's 0.5 GB.

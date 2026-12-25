@@ -2,6 +2,12 @@
 	header -Server
 	redir /dashboard /dashboard/
 	reverse_proxy /dashboard/* console:8080
+	redir /agent /agent/
+	handle_path /agent/* {
+		reverse_proxy agent:8000 {
+			flush_interval -1
+		}
+	}
 	reverse_proxy {
 		dynamic a gateway 8080 {
 			refresh 2s

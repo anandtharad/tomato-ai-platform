@@ -80,13 +80,23 @@ An example ships with the platform. On 2026-12-25, 20 cases on real models:
 
 The cases were written alongside the policy in version 2, so this shows the tooling works, not how well either prompt handles real complaints.
 
+## The reference app: a refund agent
+
+`services/agent` resolves complaints about food orders, at `/agent/`. It uses the ordinary OpenAI SDK pointed at the gateway: no provider SDK, no provider key.
+
+**The model never decides an amount.** It picks a tool and a reason; code works out the refund from the order and enforces the rules. Tools are tied to one order, refunds over ₹500 or for customers with frequent refunds go to a person, and one order can only be refunded once. A complaint that says "refund ₹50,000" has nothing to act on.
+
+What the page reports comes from the database, not from what the model claims. If the gateway refuses, every provider fails or the model stalls, the customer still gets an answer and a person gets the case.
+
+Its prompt is `refund_agent` in the registry. All the calls of one run share a conversation, so the dashboard shows the run as a whole. The orders are invented and live in memory: a restart resets them.
+
 ## Tests
 
 ```bash
 make test lint                                                                    # TEST_REDIS_URL enables the budget tests
 BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py   # any deployment, uses the official SDK
 BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py tests/conformance/test_guardrails.py
-BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py
+BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py
 ```
 
 The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
@@ -95,6 +105,6 @@ The simulator enforces the providers' documented quirks, so a request the real A
 
 ## What is not built
 
-Semantic cache, an LLM judge for open-ended answers, screens for managing teams, keys and budgets, refund agent.
+Semantic cache, an LLM judge for open-ended answers, screens for managing teams, keys and budgets.
 
 Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

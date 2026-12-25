@@ -109,11 +109,13 @@ func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) 
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	n, err := c.saveVersion(ctx, r.PathValue("slug"), in.Version, in.Note)
+	n, err := c.saveVersion(ctx, r.PathValue("slug"), in.Version, in.Note, 0)
 	return map[string]int{"version": n}, err
 }
 
-func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version, note string) (n int, err error) {
+// saveVersion adds the next version. With only set, it does nothing unless that
+// is the number the new version would get.
+func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version, note string, only int) (n int, err error) {
 	if !name.MatchString(slug) {
 		return 0, problem("Names use lower-case letters, digits, dashes and underscores.")
 	}
@@ -127,6 +129,9 @@ func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version
 		}
 		if err := tx.QueryRow(ctx, "SELECT coalesce(max(version), 0) + 1 FROM prompt_versions WHERE slug = $1", slug).Scan(&n); err != nil {
 			return err
+		}
+		if only != 0 && n != only {
+			return nil
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO prompt_versions (slug, version, body, note) VALUES ($1, $2, $3, $4)", slug, n, v, note); err != nil {
 			return err
@@ -316,13 +321,10 @@ func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {
 	return run, nil
 }
 
-// seed adds the example prompt and dataset to an empty registry.
+// seed adds each example prompt and dataset that is not there yet. Several
+// consoles may start together, so saveVersion checks again under its lock.
 func (c *Console) seed(ctx context.Context) error {
-	var n int
-	if err := c.Pool.QueryRow(ctx, "SELECT count(*) FROM prompt_versions").Scan(&n); err != nil || n > 0 {
-		return err
-	}
-	var s struct {
+	var examples []struct {
 		Slug     string `json:"slug"`
 		Versions []struct {
 			prompt.Version
@@ -331,14 +333,28 @@ func (c *Console) seed(ctx context.Context) error {
 		Dataset string `json:"dataset"`
 		Items   []Item `json:"items"`
 	}
-	if err := json.Unmarshal(seedJSON, &s); err != nil {
+	if err := json.Unmarshal(seedJSON, &examples); err != nil {
 		return err
 	}
-	for _, v := range s.Versions {
-		if _, err := c.saveVersion(ctx, s.Slug, v.Version, v.Note); err != nil {
+	for _, s := range examples {
+		var there bool
+		if err := c.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1)", s.Slug).Scan(&there); err != nil {
+			return err
+		}
+		if there {
+			continue
+		}
+		for i, v := range s.Versions {
+			if _, err := c.saveVersion(ctx, s.Slug, v.Version, v.Note, i+1); err != nil {
+				return err
+			}
+		}
+		if s.Dataset == "" {
+			continue
+		}
+		if _, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Dataset, s.Items); err != nil {
 			return err
 		}
 	}
-	_, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Dataset, s.Items)
-	return err
+	return nil
 }
