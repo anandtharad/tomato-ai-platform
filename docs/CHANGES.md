@@ -24,4 +24,4 @@
 | Prompt variables described by JSON Schema | a name and a type | that is all templates without logic can use |
 | Agent ends with a JSON verdict from the model | the outcome is read from the database | a model can claim a refund it never made |
 | Agent sets the refund amount, capped by code | code sets the amount; the model gives a reason and items | nothing to talk it into |
-| Agent in TypeScript | Python | the guard service is Python too, and the plan already allowed the official SDK in either language |
+| Agent in TypeScript | Python | the guard service is already Python, so this adds no new language |
