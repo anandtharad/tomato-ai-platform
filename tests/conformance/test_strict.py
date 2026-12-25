@@ -1,4 +1,4 @@
-"""Strict PII mode, which needs the guard service (make mock-strict)."""
+"""Strict PII mode, which asks the model service."""
 import json
 import os
 

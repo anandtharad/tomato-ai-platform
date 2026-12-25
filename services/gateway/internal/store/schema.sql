@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS prompt_labels (
   PRIMARY KEY (slug, label),
   FOREIGN KEY (slug, version) REFERENCES prompt_versions (slug, version)
 );
+-- A prompt listed here belongs to one team, and to others does not exist. The rest
+-- are shared.
+CREATE TABLE IF NOT EXISTS prompt_owners (
+  slug    text PRIMARY KEY,
+  team_id uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE
+);
+CREATE OR REPLACE TRIGGER prompt_owners_bump AFTER INSERT OR UPDATE OR DELETE ON prompt_owners
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
 CREATE TABLE IF NOT EXISTS prompt_moves (
   id           bigserial PRIMARY KEY,
   slug         text NOT NULL,

@@ -16,11 +16,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 
+	"tomato/gateway/internal/cpu"
 	"tomato/gateway/internal/llm"
 )
 
@@ -49,11 +52,14 @@ const (
 
 type Cache struct {
 	Redis      redis.UniversalClient
-	Models     *Models // nil: word-for-word matches only
+	Models     *Models // compares English; nil for word-for-word matches only
+	Remote     *Remote // compares Indian languages; nil likewise
 	MaxEntries int64
 
 	memory memory
 	warned atomic.Int64 // when we last complained, so an outage cannot flood the log
+	pace   *pace
+	paced  sync.Once
 }
 
 // Query identifies a question. Scope covers everything that shapes the answer
@@ -63,6 +69,7 @@ type Query struct {
 	text      string // empty when only a word-for-word match is safe
 	vector    []byte
 	marks     uint64
+	coming    *pending // the vector, when the model service has to be asked
 }
 
 type Answer struct {
@@ -101,7 +108,7 @@ func Skip(r *llm.Request) string {
 
 // NewQuery must be given the request after personal data has been hidden.
 // Whatever else shapes routing belongs in policy.
-func (c *Cache) NewQuery(team, policy string, r *llm.Request) Query {
+func (c *Cache) NewQuery(team, policy string, r *llm.Request, busy bool) Query {
 	last := r.Messages[len(r.Messages)-1]
 	b, _ := json.Marshal([]any{team, policy, r.Model, r.Messages[:len(r.Messages)-1], last.Name, r.Temperature, r.TopP, r.MaxOut(), r.StopList(), r.Seed, r.ResponseFormat})
 	s := sha256.Sum256(b)
@@ -120,7 +127,14 @@ func (c *Cache) NewQuery(team, policy string, r *llm.Request) Query {
 	// Only a plain question with a plain answer may match in other words. Code,
 	// pasted documents and JSON extraction turn on details too fine to judge.
 	plain := r.ResponseFormat == nil || r.ResponseFormat.Type == "text"
-	if c.Models != nil && plain && len(parts) == 1 && parts[0].ImageURL == nil && text != "" && len(text) <= maxChars && !strings.ContainsAny(text, "\n{}`") && !nonLatin(text) {
+	if !plain || len(parts) != 1 || parts[0].ImageURL != nil || text == "" || utf8.RuneCountInString(text) > maxChars || strings.ContainsAny(text, "\n{}`") {
+		return q
+	}
+	if indian(text) {
+		if _, known := bar(text, DefaultThreshold); known && c.Remote != nil {
+			q.text, q.marks, q.coming = text, fingerprint(text), c.Remote.ask(text, c.models(), busy)
+		}
+	} else if c.Models != nil {
 		if v := c.Models.Embed(text); v != nil {
 			q.text, q.vector, q.marks = text, v, fingerprint(text)
 		}
@@ -132,7 +146,15 @@ func (c *Cache) NewQuery(team, policy string, r *llm.Request) Query {
 func (q Query) Key() string { return q.scope + ":" + q.id }
 
 func (q Query) entry(id string) string { return "cache:e:" + q.scope + ":" + id }
-func (q Query) list() string           { return "cache:q:" + q.scope }
+func (q Query) list() string           { return "cache:q:" + q.space() }
+
+// space keeps the two models' vectors apart: they cannot be compared.
+func (q Query) space() string {
+	if q.coming != nil {
+		return q.scope + ":in"
+	}
+	return q.scope
+}
 
 // Find returns a stored answer no older than ttl, or nil.
 func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.Duration, busy bool) *Hit {
@@ -141,8 +163,8 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 	var exact *redis.StringCmd
 	var news *redis.XMessageSliceCmd
 	var s *scope
-	if q.vector != nil {
-		s = c.memory.scope(q.scope)
+	if q.vector != nil || q.coming != nil {
+		s = c.memory.scope(q.space())
 	}
 	from, due := s.due()
 	_, err := c.Redis.Pipelined(rctx, func(p redis.Pipeliner) error {
@@ -167,6 +189,13 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 	if s == nil {
 		return nil
 	}
+	limit := quietLimit
+	if busy {
+		limit = busyLimit
+	}
+	if q.coming != nil {
+		return c.findIndian(ctx, q, s, threshold, ttl, limit)
+	}
 	var alike []question
 	mine := words(q.text)
 	for _, f := range s.find(q.vector, q.marks, ttl, 8) {
@@ -179,12 +208,8 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 	if len(alike) == 0 {
 		return nil
 	}
-	limit := quietLimit
-	if busy {
-		limit = busyLimit
-	}
 	verdict := make(chan *Hit, 1)
-	go func() { verdict <- c.judge(ctx, q, alike, ttl, threshold, time.Now().Add(limit)) }()
+	go func() { verdict <- c.judge(ctx, q, alike, ttl, threshold, time.Now().Add(limit), busy) }()
 	select {
 	case h := <-verdict:
 		return h
@@ -193,22 +218,52 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 	}
 }
 
-func (c *Cache) judge(ctx context.Context, q Query, alike []question, ttl time.Duration, threshold float64, deadline time.Time) *Hit {
+func (c *Cache) findIndian(ctx context.Context, q Query, s *scope, threshold float64, ttl, limit time.Duration) *Hit {
+	v := q.coming.wait(limit)
+	if v == nil {
+		return nil
+	}
+	near, _ := bar(q.text, threshold)
+	mine := words(q.text)
+	for _, f := range s.find(v, q.marks, ttl, 8) {
+		if f.close < near {
+			return nil // the closest come first
+		}
+		if f.id == q.id || differIndian(mine, words(f.text)) != "" {
+			continue
+		}
+		if a := c.answer(ctx, q, f.question, ttl); a != nil {
+			return &Hit{*a, "similar", math.Round(certainty(q.text, f.close)*1000) / 1000}
+		}
+	}
+	return nil
+}
+
+func (c *Cache) answer(ctx context.Context, q Query, f question, ttl time.Duration) *Answer {
+	ctx, cancel := context.WithTimeout(ctx, redisLimit)
+	defer cancel()
+	raw, _ := c.Redis.Get(ctx, q.entry(f.id)).Result()
+	return decode(raw, ttl)
+}
+
+func (c *Cache) judge(ctx context.Context, q Query, alike []question, ttl time.Duration, threshold float64, deadline time.Time, busy bool) *Hit {
 	for _, f := range alike {
 		if time.Now().After(deadline) {
 			return nil
 		}
+		done, ok := c.models().start(busy)
+		if !ok {
+			return nil
+		}
 		p, err := c.Models.Same(q.text, f.text, threshold)
+		done()
 		if errors.Is(err, errBusy) {
 			return nil
 		}
 		if err != nil || p < threshold {
 			continue
 		}
-		rctx, cancel := context.WithTimeout(ctx, redisLimit)
-		raw, _ := c.Redis.Get(rctx, q.entry(f.id)).Result()
-		cancel()
-		if a := decode(raw, ttl); a != nil {
+		if a := c.answer(ctx, q, f, ttl); a != nil {
 			return &Hit{*a, "similar", math.Round(p*1000) / 1000}
 		}
 	}
@@ -268,6 +323,9 @@ func decode(raw string, ttl time.Duration) *Answer {
 // Keep stores an answer. Only complete, ordinary answers should be passed in.
 func (c *Cache) Keep(ctx context.Context, q Query, a Answer, ttl time.Duration) error {
 	a.Question = q.text
+	if q.coming != nil {
+		q.vector = q.coming.wait(remoteLimit)
+	}
 	b, err := json.Marshal(a)
 	if err != nil || len(b) > maxAnswer {
 		return err
@@ -305,4 +363,9 @@ func (c *Cache) Keep(ctx context.Context, q Query, a Answer, ttl time.Duration) 
 		return c.Redis.Del(ctx, keys...).Err()
 	}
 	return nil
+}
+
+func (c *Cache) models() *pace {
+	c.paced.Do(func() { c.pace = newPace(cpu.Allowed(), cpu.Threads()) })
+	return c.pace
 }

@@ -156,6 +156,9 @@ func (c *Console) createTeam(ctx context.Context, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
+	if in.Name == store.EvalTeam {
+		return nil, problem("That name is kept for the platform's own evals.")
+	}
 	t, tok, err := c.Store.CreateTeam(ctx, t, in.RPM)
 	if err != nil {
 		return nil, taken(err)
@@ -186,6 +189,9 @@ func (c *Console) updateTeam(ctx context.Context, r *http.Request) (any, error) 
 		if err := tx.QueryRow(ctx, `SELECT slug, policy, budget_micro, token_budget, hard_stop, pii_strict, blocked_topics, cache_enabled, cache_threshold::text::float8, cache_ttl_seconds FROM teams WHERE id = $1`, id).
 			Scan(&old.Slug, &old.Policy, &old.BudgetMicro, &old.TokenBudget, &old.HardStop, &old.PIIStrict, &old.BlockedTopics, &old.Cache, &old.CacheThreshold, &old.CacheTTLSeconds); err != nil {
 			return "", err
+		}
+		if next.Slug == store.EvalTeam && old.Slug != next.Slug {
+			return "", problem("That name is kept for the platform's own evals.")
 		}
 		what := changes(old, next)
 		if what == "" {

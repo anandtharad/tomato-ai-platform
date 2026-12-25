@@ -54,7 +54,7 @@ A separate service, `console`, moves traces from the Redis queue into Postgres a
 | `/dashboard/` | response times, spend, model health and every request; teams, keys, budgets, prompts and evals are managed here too; people sign in, see [Signing in](#signing-in) |
 | `:9090/metrics` | Prometheus, private network only |
 
-Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model in `services/guard`. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
+Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model, which the platform runs itself: the text never leaves it. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
 
 `logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
 
@@ -67,7 +67,9 @@ It reuses an answer when a team asks the same question again, in the same words 
 3. **Rules throw out lookalikes** that differ in a number, name, quotation, negation, opposite, word order or one meaningful word: "order OD-77341" and "order OD-98210", "turn on" and "turn off".
 4. **A small model decides** whether one answer serves both ([quora-roberta-base](https://huggingface.co/cross-encoder/quora-roberta-base)), asked both ways round. It must be 90% sure.
 
-Both models run inside the gateway. Requests with tools, several choices or a temperature above 0.7 are never cached. JSON replies, long or multi-line questions, and questions with images, and Hindi and other non-Latin scripts are reused only word for word, because the models know only English.
+**Hindi, Hinglish and other Indian languages** take another path, because those models know only English. [EmbeddingNandi-150M](https://huggingface.co/FrontiersMind/EmbeddingNandi-150M), an open model for Indian languages, says how close two questions are, and must find them very close. Then rules written for Hindi, in both scripts, throw out lookalikes: नहीं, चालू and बंद, आज and कल, सात बजे and पांच बजे. For other Indian languages only numbers are checked, so the questions must be closer still. While the gateway is busy, all these models together get at most half of the processor; beyond that, a question is simply a miss.
+
+Requests with tools, several choices or a temperature above 0.7 are never cached. JSON replies, long or multi-line questions, questions with images, and questions in other languages are reused only word for word.
 
 Certainty (`cache_threshold`, 0.5 to 1) and lifetime (`cache_ttl_seconds`, one hour by default) are columns on `teams`, and can be passed to `/api/eval/team`. `"tomato": {"cache": "off"}` skips it for one request. The result is in `X-Tomato-Cache`; the dashboard shows hit rate and money saved. Hits cost ₹0 but still count towards requests per minute and token budgets. A team made through the grader hook with a budget under ₹5 starts with the cache off, because free answers would never use that budget up; pass `"cache": true` to turn it on.
 
@@ -79,9 +81,19 @@ Certainty (`cache_threshold`, 0.5 to 1) and lifetime (`cache_ttl_seconds`, one h
 | Banking77 (PolyAI): real bank customers' questions, replayed in order | 332 answers reused, 23 labelled another intent | 647 and 51 |
 | CLINC150 (Clinc): assistant requests, replayed | 255 and 5 | 313 and 8 |
 | PAWS (Google): sentences reworded to mislead, 1,309 the same, 1,691 not | reused 185, wrongly 9 | reused 1,287, wrongly 1,655 |
-| MASSIVE Hindi (Amazon): assistant requests, replayed | 0 and 0 | 2,741 and 1,992 |
 
-Read these with care. The deciding model was trained on Quora data, so that row flatters it, and the threshold was raised from 0.8 to 0.9 after seeing these results. Some labels are debatable: Banking77 files "What are the fees for top ups?" and "What are the fees for top-ups?" under different intents. The vectors are English-only, so the Hindi row shows why they are not used there, not how a multilingual model would do. We found no paraphrase set in Hinglish from a recognised source.
+Read these with care. The deciding model was trained on Quora data, so that row flatters it, and the threshold was raised from 0.8 to 0.9 after seeing these results. Some labels are debatable: Banking77 files "What are the fees for top ups?" and "What are the fees for top-ups?" under different intents. 
+
+**Indian languages**, on pairs of assistant requests from [MASSIVE](https://github.com/alexa/massive) (Amazon) set aside while the rules were written. "The same" means the same intent and the same details; the others are the closest lookalikes we could pair up.
+
+| Language | Same, and reused | Lookalikes, and wrongly reused |
+|---|---|---|
+| Hindi, at the shipped closeness of 0.88 | 109 of 422 | 7 of 675 |
+| Hinglish, at 0.88 | 22 of 422 | 1 of 675 |
+| Tamil, at 0.90 | 83 of 342 | 7 of 547 |
+| Bengali, at 0.90 | 108 of 425 | 10 of 680 |
+
+Languages other than Hindi ship at 0.92, stricter than the rows for Tamil and Bengali. MASSIVE has no Hinglish, so that row is the Hindi put into English letters by a simple script, which real people do not write like; we found no better set from a recognised source.
 
 Remembering more pays: with the last 300 questions instead of 2,000, the Banking77 replay reused 115 answers, not 332.
 
@@ -105,9 +117,9 @@ People sign in to the dashboard with an email and password, and hold one role. T
 | Role | May |
 |---|---|
 | Admin | everything, including people, teams, budgets and keys |
-| Builder | change prompts, evals and experiments; see the rest except people |
+| Builder | change prompts, evals and experiments, and say which team a prompt is for; see the rest except people |
 | Viewer | see the same, change nothing |
-| Team member | see one team's own spend, requests and settings |
+| Team member | see one team's own spend, requests and settings; write prompts for that team, which a builder puts live |
 
 The first person signs in as `admin` with `CONSOLE_PASSWORD`, then adds others under People. That password always works, so nobody can be locked out for good, and it is what scripts and MCP clients send. New people get a one-time password and must replace it. Passwords are stored as PBKDF2 hashes, sessions last 12 hours, turning someone off works at once, eight wrong passwords from one address mean a 15-minute wait, and each change to a team or a live prompt carries the name of whoever made it. The agent has its own sign-in page, with `AGENT_PASSWORD`.
 
@@ -121,7 +133,7 @@ claude mcp add --transport http tomato https://<gateway>/dashboard/mcp --header 
 
 ## Prompts and evals
 
-Prompts live in a registry, not in application code. A version never changes once saved; `production` points at one of them.
+Prompts live in a registry, not in application code. A version never changes once saved; `production` points at one of them. A prompt is shared by every team or belongs to one. To other teams, one that belongs to somebody else does not exist, in the dashboard or through the API.
 
 ```json
 {"model": "auto", "messages": [], "tomato": {"prompt": {"slug": "refund_triage",
@@ -167,6 +179,15 @@ The simulator enforces the providers' documented quirks, so a request the real A
 **Overhead with everything on**, 50 streams open at once, replies paced at 40 ms a word, prompts drawn at random from Banking77, two gateways and the load generator on one 4-vCPU container: p50 2.8 ms, p95 34 ms, p99 39 ms, 2,689 requests, no errors. These prompts are the cache's worst case, because so many resemble each other; most of the p95 is the question model, which gets at most 30 ms when the gateway is busy and 250 ms when it is quiet. If it is slower than that, the request goes to a provider. With replies that finish instantly, 200 new requests a second saturated the machine and p95 was 78 ms.
 
 **Earlier baseline**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. Pattern redaction adds about 0.3 ms per 1,000 characters. Strict mode added 22 to 29 ms at p95 with up to 19 new 170-character messages a second on 2 threads, and 62 ms with 50 users at 24 a second; repeated text is cached. These figures are from before tracing and the cache.
+
+**On a host as small as the free one**, 1 processor and 512 MB, with the gateway, dashboard and all three models in one container, simulated provider, half English questions and half Hindi:
+
+| Streams open at once | Added by the gateway, p50 | p95 | p99 | Failed |
+|---|---|---|---|---|
+| 50 | 0.9 ms | 31 ms | 32 ms | 0 of 817 |
+| 100 | 0.9 ms | 31 ms | 32 ms | 0 of 1,643 |
+
+Memory afterwards was 285 MB. The p95 is the 30 ms the cache may spend on a question when busy.
 
 [docs/SCALING.md](docs/SCALING.md) has the load tests, what was slow and what breaks next. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) answers the four design questions.
 

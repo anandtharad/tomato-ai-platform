@@ -64,7 +64,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		if label == "" {
 			label = "production"
 		}
-		v, err := s.Store.Prompt(r.Context(), ref.Slug, label, ref.Version)
+		v, err := s.Store.Prompt(r.Context(), key.Team, ref.Slug, label, ref.Version)
 		if err == nil {
 			err = v.Apply(q, ref.Variables)
 		}
@@ -326,8 +326,9 @@ func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Tea
 		return skip, nil, ""
 	}
 	ttl := time.Duration(t.CacheTTLSeconds) * time.Second
-	q := s.Cache.NewQuery(t.ID, policy, req)
-	if hit := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, len(s.slots) > quietInflight); hit != nil {
+	busy := len(s.slots) > quietInflight
+	q := s.Cache.NewQuery(t.ID, policy, req, busy)
+	if hit := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, busy); hit != nil {
 		s.cached.WithLabelValues(hit.Kind).Inc()
 		return skip, hit, ""
 	}

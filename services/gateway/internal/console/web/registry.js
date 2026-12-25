@@ -12,14 +12,14 @@ const day = (d) => new Date(d).toLocaleString("en-IN", { day: "numeric", month: 
 async function prompts() {
   const rows = await get("prompts");
   const t = el("table");
-  table(t, [["Prompt"], ["Live version"], ["Latest version"], ["Used in 24 h", 1], ["Last changed"]], rows.map((p) => el("tr", {},
-    el("td", {}, el("a", { href: "#prompt-" + p.slug }, p.slug)), el("td", {}, p.labels.production ? "Version " + p.labels.production : "None"),
+  table(t, [["Prompt"], ["For"], ["Live version"], ["Latest version"], ["Used in 24 h", 1], ["Last changed"]], rows.map((p) => el("tr", {},
+    el("td", {}, el("a", { href: "#prompt-" + p.slug }, p.slug)), el("td", {}, p.team || el("span", { class: "muted" }, "Every team")), el("td", {}, p.labels.production ? "Version " + p.labels.production : "None"),
     el("td", {}, "Version " + p.latest, p.latest > (p.labels.production || 0) ? el("span", { class: "muted" }, ", not live") : null), num(count(p.used)), el("td", {}, day(p.changed)))), "No prompts yet.");
   const make = () => {
     const slug = el("input", { placeholder: "e.g. menu_writer" });
-    openForm("New prompt", "The first version goes live straight away.", el("label", { class: "stack" }, el("span", {}, "Name"), slug), editor(null, (v) => save(slug.value.trim(), v)));
+    openForm("New prompt", me.team ? `It will belong to ${me.team}, and other teams cannot see it. The first version goes live straight away.` : "The first version goes live straight away, for every team. You can give it to one team afterwards.", el("label", { class: "stack" }, el("span", {}, "Name"), slug), editor(null, (v) => save(slug.value.trim(), v)));
   };
-  $("prompts").replaceChildren(head("Prompts", "Teams ask for a prompt by name and get whichever version is live. A new version goes live at once, with nothing to deploy.", only("prompts", () => act("New prompt", make, "main"))), el("div", { class: "scroll" }, t));
+  $("prompts").replaceChildren(head("Prompts", "Teams ask for a prompt by name and get whichever version is live. A new version goes live at once, with nothing to deploy.", can("prompts") || can("own prompts") ? act("New prompt", make, "main") : null), el("div", { class: "scroll" }, t));
 }
 async function save(slug, v) {
   if (!slug) throw new Error("Give the prompt a name.");
@@ -79,8 +79,14 @@ async function promptPage(slug) {
   table(moves, [["When"], ["Who"], ["Change"], ["Reason"], ["Evidence"]], p.moves.map((m) => el("tr", {}, el("td", {}, day(m.moved_at)), el("td", {}, m.who || "–"), el("td", {}, `${m.label === "production" ? "Live" : m.label}: ${m.from_version ? `version ${m.from_version} → ` : ""}version ${m.to_version}`),
     el("td", { class: "wrap" }, m.reason), el("td", {}, m.run_id ? el("a", { href: "#run-" + m.run_id }, "Eval") : m.forced ? "None, by choice" : "–"))), "No changes yet.");
   $("prompt").replaceChildren(el("a", { href: "#prompts", class: "back" }, "← All prompts"),
-    head(slug, live ? `Version ${live} is live.` : "No version is live.", only("prompts", () => act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main"))), ...versions,
+    head(slug, `${live ? `Version ${live} is live` : "No version is live"}, for ${p.team ? p.team + " only" : "every team"}.`, only("prompts", () => act("Who may use it", () => ownerForm(slug, p.team))), !(can("prompts") || (can("own prompts") && p.team === me.team)) ? null : act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main")), ...versions,
     el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)));
+}
+
+function ownerForm(slug, team) {
+  const box = el("input", { value: team || "", placeholder: "Every team", autocomplete: "off" });
+  openForm("Who may use " + slug, "Name a team to keep this prompt to them: others cannot see or use it. Leave it empty to share it.", el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, el("label", { class: "stack" }, el("span", {}, "Team"), box),
+    el("div", { class: "row" }, act("Save", async () => { await get(`prompts/${encodeURIComponent(slug)}/owner`, { method: "PUT", body: { team: box.value.trim() } }); closeForm(); await refresh(); }, "main"))));
 }
 
 // ── evals ──

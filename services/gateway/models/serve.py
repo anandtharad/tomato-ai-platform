@@ -1,8 +1,14 @@
-"""Finds names, addresses and other personal data that patterns cannot.
+"""The platform's own models, for the gateway only.
 
 POST /detect {"texts": [...]} -> {"spans": [[[kind, start, end], ...], ...]}
-Offsets count Unicode characters. Text is never logged or stored.
+    names, addresses and other personal data that patterns cannot find;
+    offsets count Unicode characters
+POST /embed  {"texts": [...]} -> {"vectors": [base64, ...]}
+    where a question in an Indian language lies by meaning: 256 signed bytes
+
+Text is never logged or stored.
 """
+import base64
 import json
 import os
 import socket
@@ -26,19 +32,40 @@ THREADS = int(os.environ.get("THREADS", "2"))
 WINDOW, OVERLAP = 510, 64  # tokens
 MAX_BODY = 4 << 20
 
-options = ort.SessionOptions()
-options.intra_op_num_threads = THREADS
-options.enable_cpu_mem_arena = False  # keeps memory near the model's own size
-session = ort.InferenceSession("model/model_int8.onnx", options, providers=["CPUExecutionProvider"])
-tokenizer = Tokenizer.from_file("model/tokenizer.json")
-with open("model/config.json") as f:
+DIR = os.environ.get("MODELS_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "files"))
+
+
+def load(name):
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = THREADS
+    options.enable_cpu_mem_arena = False
+    options.enable_mem_pattern = False
+    # Weights stay in their file and are read as needed. Repacking them would be a
+    # little faster, and would hold all of them in memory.
+    options.add_session_config_entry("session.disable_prepacking", "1")
+    return ort.InferenceSession(f"{DIR}/{name}.onnx", options, providers=["CPUExecutionProvider"]), Tokenizer.from_file(f"{DIR}/{name}.json")
+
+
+session, tokenizer = load("kavach")
+nandi, nandi_tokenizer = load("nandi")
+with open(f"{DIR}/kavach.labels.json") as f:
     LABELS = {int(k): v for k, v in json.load(f)["id2label"].items()}
 CLS, SEP = tokenizer.token_to_id("[CLS]"), tokenizer.token_to_id("[SEP]")
-slots = threading.Semaphore(max(1, (os.cpu_count() or 1) // THREADS))
+detecting = threading.Semaphore(max(1, (os.cpu_count() or 1) // THREADS))
+# One at a time, apart from the above: a cache that misses costs a little money,
+# but a privacy check that waits holds up somebody's request.
+embedding = threading.Semaphore(1)
+PATIENCE = 0.3  # seconds a question may wait its turn; by then its caller has moved on
+
+
+class Busy(Exception):
+    pass
+
+
 
 
 def classify(ids):
-    with slots:
+    with detecting:
         x = np.array([[CLS, *ids, SEP]], dtype=np.int64)
         logits = session.run(None, {"input_ids": x, "attention_mask": np.ones_like(x)})[0][0][1:-1]
     p = np.exp(logits - logits.max(-1, keepdims=True))
@@ -80,6 +107,21 @@ def detect(text):
     return spans
 
 
+def embed(text):
+    ids = nandi_tokenizer.encode("task: sentence similarity | query: " + text).ids[:256]
+    if not embedding.acquire(timeout=PATIENCE):
+        raise Busy
+    try:
+        x = np.array([ids], dtype=np.int64)
+        v = nandi.run(None, {"input_ids": x, "attention_mask": np.ones_like(x)})[0][0][:256]
+    finally:
+        embedding.release()
+    return base64.b64encode(np.rint(v / np.linalg.norm(v) * 127).astype(np.int8).tobytes()).decode()
+
+
+JOBS = {"/detect": ("spans", detect), "/embed": ("vectors", embed)}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -96,12 +138,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length", 0))
-        if self.path != "/detect" or size > MAX_BODY:
+        if self.path not in JOBS or size > MAX_BODY:
             self.close_connection = True
             return self.reply(413 if size > MAX_BODY else 404, {"error": "rejected"})
         try:
             texts = json.loads(self.rfile.read(size))["texts"]
-            self.reply(200, {"spans": [detect(t) for t in texts]})
+            name, job = JOBS[self.path]
+            self.reply(200, {name: [job(t) for t in texts]})
+        except Busy:
+            self.reply(503, {"error": "busy"})
+        except ConnectionError:
+            self.close_connection = True  # the caller stopped waiting
         except (ValueError, KeyError, TypeError):
             self.reply(400, {"error": "expected {\"texts\": [string]}"})
 
@@ -124,8 +171,10 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    os.nice(10)  # passing requests on comes first when both share a processor
     detect("warm up")
-    port = int(os.environ.get("PORT", "8082"))
+    embed("warm up")
+    port = int(os.environ.get("MODELS_PORT", "8082"))
     server = Server(("::" if DUAL else "0.0.0.0", port), Handler)
-    print(f"guard ready on {port}, {THREADS} threads", flush=True)
+    print(f"models ready on {port}, {THREADS} threads", flush=True)
     server.serve_forever()

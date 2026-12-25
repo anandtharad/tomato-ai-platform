@@ -27,6 +27,10 @@ import (
 //go:embed schema.sql
 var schema string
 
+// EvalTeam runs evals, so it may use every team's prompts. Its key is made for each
+// run and revoked after, and nobody else can take the name.
+const EvalTeam = "evals"
+
 // MaxCacheTTL: cached answers are text, and texts are kept three days at most.
 const MaxCacheTTL = 72 * time.Hour
 
@@ -183,6 +187,22 @@ func loadPrompts(ctx context.Context, tx pgx.Tx, into map[string]*prompt.Prompt)
 		}
 		into[slug].Labels[label] = n
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, "SELECT slug, team_id::text FROM prompt_owners")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var slug, team string
+		if err := rows.Scan(&slug, &team); err != nil {
+			return err
+		}
+		if into[slug] != nil {
+			into[slug].Team = team
+		}
+	}
 	return rows.Err()
 }
 
@@ -209,21 +229,21 @@ func (s *Store) Feedback(ctx context.Context, team, request string, score float6
 
 // Prompt finds a version by number, or by label when n is 0. If it is missing,
 // the database is checked once: it may have been saved a moment ago.
-func (s *Store) Prompt(ctx context.Context, slug, label string, n int) (*prompt.Version, error) {
-	v, err := s.lookup(slug, label, n)
+func (s *Store) Prompt(ctx context.Context, t *Team, slug, label string, n int) (*prompt.Version, error) {
+	v, err := s.lookup(t, slug, label, n)
 	if err != nil {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		if s.refresh(ctx) == nil {
-			return s.lookup(slug, label, n)
+			return s.lookup(t, slug, label, n)
 		}
 	}
 	return v, err
 }
 
-func (s *Store) lookup(slug, label string, n int) (*prompt.Version, error) {
+func (s *Store) lookup(t *Team, slug, label string, n int) (*prompt.Version, error) {
 	p := s.snap.Load().prompts[slug]
-	if p == nil {
+	if p == nil || p.Team != "" && p.Team != t.ID && t.Slug != EvalTeam {
 		return nil, fmt.Errorf("there is no prompt named %q", slug)
 	}
 	if n == 0 {

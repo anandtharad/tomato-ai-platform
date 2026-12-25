@@ -24,8 +24,8 @@
 | Prompt variables described by JSON Schema | a name and a type | that is all templates without logic can use |
 | Agent ends with a JSON verdict from the model | the outcome is read from the database | a model can claim a refund it never made |
 | Agent sets the refund amount, capped by code | code sets the amount; the model gives a reason and items | nothing to talk it into |
-| Agent in TypeScript | Python | the guard service is already Python, so this adds no new language |
-| Cache embeddings from a separate TEI service | word vectors and a small judge inside the gateway | the free host allows no more services and 512 MB each; the gateway uses 230 to 270 MB with both |
+| Agent in TypeScript | Python | the model service is already Python, so this adds no new language |
+| Cache embeddings from a separate TEI service | word vectors and a small judge inside the gateway; a model service for Indian languages and strict PII, in the same container on the free host | the free host allows no more services and 512 MB each; weights are read from disk as needed, so all of it uses about 300 MB |
 | Cache decides by vector similarity plus an entity check | rules, then a model trained to spot duplicate questions | similarity alone reused 144 wrong answers on 3,000 Quora pairs, against 9 |
 | Cache always in its own Redis | own Redis in Compose, shared and capped at 5,000 answers on Railway | same limit on services |
 | MCP server in TypeScript, with tools that write | in the console, in Go, read-only | no extra service, and nothing an assistant does by mistake can change the platform |

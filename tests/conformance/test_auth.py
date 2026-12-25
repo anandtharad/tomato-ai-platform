@@ -160,3 +160,40 @@ def test_the_agent_has_a_sign_in_page():
     assert ok.code == 303 and http("GET", "/agent/api/orders", headers={"Cookie": cookie})[0] == 200
     until, mark = re.match(r"agent_session=\"?(\d+)\.(\w+)", cookie).groups()
     assert http("GET", "/agent/api/orders", headers={"Cookie": f"agent_session={int(until) + 9}.{mark}"})[0] == 401
+
+
+def test_a_prompt_can_belong_to_one_team(two_teams):
+    (mine, _, _), (theirs, _, _) = two_teams
+    _, a = person("team", mine)
+    _, b = person("team", theirs)
+    _, builder = person("builder")
+    words = {"messages": [{"role": "user", "content": "ECHO secret recipe"}], "variables": {}}
+    slug = f"t_own_{time.time_ns()}"
+    assert as_(a, "POST", f"api/prompts/{slug}/versions", words)[0] == 200
+    seen = lambda c: {p["slug"]: p["team"] for p in as_(c, "GET", "api/prompts")[1]}
+    assert seen(a)[slug] == mine and slug not in seen(b) and seen(builder)[slug] == mine
+    assert "refund_triage" in seen(a) and "refund_triage" in seen(b)  # shared by all
+    assert as_(b, "GET", "api/prompts/" + slug)[1]["error"] == "There is no prompt with that name."
+    assert "taken" in as_(b, "POST", f"api/prompts/{slug}/versions", words)[1]["error"]
+    assert "shared by every team" in as_(a, "POST", "api/prompts/refund_triage/versions", words)[1]["error"]
+    assert as_(a, "POST", f"api/prompts/{slug}/versions", words)[1]["version"] == 2
+    assert as_(a, "POST", f"api/prompts/{slug}/labels/production", {"version": 2, "force": True, "reason": "x"})[0] == 403  # going live is a builder's call
+    assert as_(a, "PUT", f"api/prompts/{slug}/owner", {"team": ""})[0] == 403
+
+
+def test_the_api_honours_who_owns_a_prompt():
+    made = [json.loads(http("POST", "/api/eval/team", {"name": f"own-{time.time_ns()}", "cache": False})[2]) for _ in range(2)]
+    slug = f"t_api_{time.time_ns()}"
+    api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "ECHO secret recipe"}], "variables": {}})
+
+    def use(i):
+        status, _, text = http("POST", "/v1/chat/completions", {"model": "auto", "messages": [], "tomato": {"prompt": {"slug": slug}}}, {"Authorization": "Bearer " + made[i]["api_key"]})
+        return status, text
+    assert use(0)[0] == use(1)[0] == 200
+    api("PUT", f"prompts/{slug}/owner", {"team": made[0]["team"]})
+    time.sleep(1)
+    assert use(0)[0] == 200 and "secret recipe" in use(0)[1]
+    status, text = use(1)
+    assert status == 400 and "no prompt named" in text and "secret" not in text
+    assert "no team" in api("PUT", f"prompts/{slug}/owner", {"team": "nobody"}, ok=False)["error"]
+    assert "platform's own evals" in api("POST", "teams", {**NEW_TEAM, "name": "evals"}, ok=False)["error"]
