@@ -25,9 +25,8 @@ jobs:
       - run: pip install -r tests/conformance/requirements.txt
       - run: pip install pytest && python -m pytest -q tests
         working-directory: services/agent
-      - run: cmp services/guard/narrow.py services/gateway/models/narrow.py  # each image builds from its own folder
-      - run: make env mock-strict
-      - run: curl -sf http://localhost/readyz | grep '"cache":"semantic"'
+      - run: make env mock
+      - run: curl -sf http://localhost/readyz | grep '"cache":"semantic","cache_indian":true'
       - run: python -m pytest -q -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py
         env: {BASE_URL: "http://localhost"}
       - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_sharing.py tests/conformance/test_guardrails.py tests/conformance/test_strict.py

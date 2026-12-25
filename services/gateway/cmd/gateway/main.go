@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -15,6 +19,7 @@ import (
 
 	"tomato/gateway/internal/cache"
 	"tomato/gateway/internal/console"
+	"tomato/gateway/internal/cpu"
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/pii"
 	"tomato/gateway/internal/provider"
@@ -48,6 +53,20 @@ func ms(k string, def float64) time.Duration {
 	return time.Duration(number(k, def)) * time.Millisecond
 }
 
+// beside keeps a companion program running until ctx ends.
+func beside(ctx context.Context, argv []string) {
+	for ctx.Err() == nil {
+		c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		// It needs none of the gateway's secrets.
+		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/tmp", "MALLOC_ARENA_MAX=2", "PYTHONDONTWRITEBYTECODE=1", "THREADS=" + env("MODEL_THREADS", strconv.Itoa(cpu.Threads()))}
+		if err := c.Run(); ctx.Err() == nil {
+			slog.Error("the model service stopped; starting it again", "err", err)
+			time.Sleep(2 * time.Second)
+		}
+	}
+}
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
@@ -59,6 +78,9 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if os.Getenv("GOMAXPROCS") == "" {
+		runtime.GOMAXPROCS(max(1, int(math.Ceil(cpu.Allowed()))))
+	}
 
 	catalog, err := provider.Load(os.Getenv("CATALOG_PATH"), os.Getenv("MOCK_LLM_URL"))
 	if err != nil {
@@ -99,12 +121,22 @@ func run() error {
 		Router: route.New(catalog, time.Now), Client: provider.NewClient(), Recorder: recorder,
 	})
 
-	if u := os.Getenv("GUARD_URL"); u != "" {
+	models := env("MODELS_URL", os.Getenv("GUARD_URL")) // the older name still works
+	if cmd := strings.Fields(os.Getenv("MODELS_COMMAND")); models == "" && len(cmd) > 0 {
+		// A small host has room for one container, so the model service runs in it.
+		// What it is sent never leaves the machine.
+		models = "http://127.0.0.1:8082"
+		go beside(ctx, cmd)
+	}
+	if u := models; u != "" {
 		s.PIIModel = pii.NewModel(u)
 	}
 
 	if env("CACHE_ENABLED", "true") == "true" {
 		s.Cache = &cache.Cache{Redis: rdb, MaxEntries: int64(number("CACHE_MAX_ENTRIES", 5000))}
+		if models != "" {
+			s.Cache.Remote = cache.NewRemote(models)
+		}
 		if u := os.Getenv("CACHE_REDIS_URL"); u != "" {
 			o, err := redis.ParseURL(u)
 			if err != nil {

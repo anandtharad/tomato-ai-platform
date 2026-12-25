@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 
 	ort "github.com/yalue/onnxruntime_go"
+
+	"tomato/gateway/internal/cpu"
 )
 
 // Models finds and checks look-alike questions. Embed is a table of word
@@ -27,7 +29,7 @@ type Models struct {
 
 const maxPairTokens = 128 // longer questions are too rich to call the same
 
-// LoadModels reads embed.safetensors, embed.json, judge.onnx, judge.json and
+// LoadModels reads embed.safetensors, embed.json, judge.onnx, judge.bin, judge.json and
 // libonnxruntime.so from dir.
 func LoadModels(dir string) (*Models, error) {
 	m := &Models{turn: make(chan struct{}, 1)}
@@ -50,7 +52,10 @@ func LoadModels(dir string) (*Models, error) {
 		return nil, err
 	}
 	defer func() { _ = opt.Destroy() }()
-	if err = errors.Join(opt.SetIntraOpNumThreads(2), opt.SetCpuMemArena(false), opt.SetMemPattern(false)); err != nil {
+	if err = errors.Join(opt.SetIntraOpNumThreads(cpu.Threads()), opt.SetCpuMemArena(false), opt.SetMemPattern(false),
+		// The weights stay in their file and are read as needed; repacking them
+		// would hold a second copy in memory.
+		opt.AddSessionConfigEntry("session.disable_prepacking", "1")); err != nil {
 		return nil, err
 	}
 	m.session, err = ort.NewDynamicAdvancedSession(filepath.Join(dir, "judge.onnx"), []string{"input_ids", "attention_mask"}, []string{"logits"}, opt)

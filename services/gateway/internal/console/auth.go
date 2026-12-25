@@ -28,7 +28,8 @@ import (
 //	admin    everything, including people, teams, budgets and keys
 //	builder  prompts, evals and experiments; sees the rest
 //	viewer   sees everything, changes nothing
-//	team     sees one team's own spend, requests and settings
+//	team     sees one team's own spend, requests and settings, and writes new
+//	         versions of its own prompts
 //
 // CONSOLE_PASSWORD, with the name "admin", always works as an admin. It is how
 // the first person gets in, how scripts and MCP clients call, and the way back
@@ -44,7 +45,7 @@ const (
 	sessionLife = 12 * time.Hour
 	minPassword = 10
 	rounds      = 600_000 // PBKDF2-SHA256, as OWASP recommends; costs time but no memory
-	maxLogins    = 8       // wrong passwords for one name from one address
+	maxLogins   = 8       // wrong passwords for one name from one address
 	tryWindow   = 15 * time.Minute
 )
 
@@ -83,7 +84,7 @@ func (u user) may(method, path string) bool {
 	case "overview", "traces", "teams":
 		return read
 	case "prompts":
-		return read || u.Role == "builder"
+		return read || u.Role == "builder" || u.Role == "team" && method == http.MethodPost && strings.HasSuffix(path, "/versions") // of their own; see mayEdit
 	case "datasets", "runs", "experiments":
 		return u.Role == "builder" || read && u.Role == "viewer"
 	case "mcp":
@@ -291,6 +292,9 @@ func (c *Console) authRoutes(mux *http.ServeMux, handle func(string, func(contex
 			if u.may(http.MethodPost, "/dashboard/api/"+area) {
 				can = append(can, area)
 			}
+		}
+		if u.Role == "team" {
+			can = append(can, "own prompts")
 		}
 		sees := []string{}
 		for _, area := range []string{"overview", "traces", "teams", "prompts", "runs", "experiments", "people"} {

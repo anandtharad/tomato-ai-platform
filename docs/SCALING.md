@@ -29,6 +29,8 @@ Each came from a profile or a measurement, not a guess.
 | Question model queued requests | one at a time, everyone waited | never queues; 30 ms limit when busy | 141 ms p95 with real questions | 34 ms, at a realistic reply speed |
 | Overview read every trace | percentiles over raw rows | running totals updated with each batch of traces | 5.6 s at a million traces | 0.26 s |
 | 609 MB at 2,000 streams | 16 KB read buffer per stream, no memory ceiling | 4 KB buffers, `GOMEMLIMIT` | 609 MB | 498 MB |
+| 79 to 94 ms p95 on one processor | the runtime and the models each started threads for the whole host, and the container was frozen whenever it used up its allowance | read the allowance and start that many; when busy, models get half of it | 79 to 94 ms | 31 ms |
+| Hindi lookups stalled for seconds after 100 streams | requests the gateway had given up on still waited in the model service | a few at a time, and late ones are refused | up to 7.6 s | 50 ms |
 | One Redis for all teams | the platform's daily total sat in every budget script | read once a second instead; each team's keys now live together | one node only | teams can be spread over a Redis Cluster |
 
 Sending budget scripts in batches helped less than hoped: 16% less Redis CPU and 8% more throughput in a direct test. Profile-guided compilation made no difference we could measure.

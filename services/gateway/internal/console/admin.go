@@ -48,6 +48,7 @@ func (c *Console) admin(mux *http.ServeMux) {
 	handle("GET /dashboard/api/prompts/{slug}", c.getPrompt)
 	handle("POST /dashboard/api/prompts/{slug}/versions", c.addVersion)
 	handle("POST /dashboard/api/prompts/{slug}/labels/{label}", c.moveLabel)
+	handle("PUT /dashboard/api/prompts/{slug}/owner", c.setOwner)
 	handle("GET /dashboard/api/datasets", func(ctx context.Context, _ *http.Request) (any, error) {
 		return c.rows(ctx, "SELECT name, items, jsonb_array_length(items) AS size FROM datasets ORDER BY name")
 	})
@@ -75,14 +76,71 @@ func body(r *http.Request, into any) error {
 }
 
 func (c *Console) listPrompts(ctx context.Context, _ *http.Request) (any, error) {
-	return c.rows(ctx, `SELECT v.slug, max(v.version) AS latest, max(v.created_at) AS changed,
+	return c.rows(ctx, `SELECT v.slug, max(v.version) AS latest, max(v.created_at) AS changed, min(t.slug) AS team,
 		coalesce((SELECT jsonb_object_agg(label, version) FROM prompt_labels l WHERE l.slug = v.slug), '{}') AS labels,
 		(SELECT count(*)::int FROM traces t WHERE t.prompt LIKE v.slug || '@%' AND ts > now() - interval '24 hours') AS used
-		FROM prompt_versions v GROUP BY v.slug ORDER BY v.slug`)
+		FROM prompt_versions v LEFT JOIN prompt_owners o ON o.slug = v.slug LEFT JOIN teams t ON t.id = o.team_id
+		WHERE $1 = '' OR o.team_id IS NULL OR o.team_id::text = $1 GROUP BY v.slug ORDER BY v.slug`, who(ctx).TeamID)
+}
+
+// owner says which team a prompt belongs to: none if it is shared.
+func (c *Console) owner(ctx context.Context, slug string) (id, name string, exists bool, err error) {
+	err = c.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1), coalesce(min(o.team_id::text), ''), coalesce(min(t.slug), '')
+		FROM prompt_owners o JOIN teams t ON t.id = o.team_id WHERE o.slug = $1`, slug).Scan(&exists, &id, &name)
+	return id, name, exists, err
+}
+
+// mayEdit stops a team member from changing a prompt that is not their team's.
+func (c *Console) mayEdit(ctx context.Context, slug string) error {
+	me := who(ctx)
+	if me.TeamID == "" {
+		return nil
+	}
+	id, _, exists, err := c.owner(ctx, slug)
+	switch {
+	case err != nil:
+		return err
+	case !exists || id == me.TeamID:
+		return nil
+	case id == "":
+		return problem("This prompt is shared by every team, so only a builder or an admin can change it.")
+	}
+	return problem("That name is taken.")
+}
+
+func (c *Console) setOwner(ctx context.Context, r *http.Request) (any, error) {
+	var in struct {
+		Team string `json:"team"` // empty to share it with every team
+	}
+	if err := body(r, &in); err != nil {
+		return nil, err
+	}
+	slug := r.PathValue("slug")
+	if _, _, exists, err := c.owner(ctx, slug); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, problem("There is no prompt with that name.")
+	}
+	if in.Team == "" {
+		_, err := c.Pool.Exec(ctx, "DELETE FROM prompt_owners WHERE slug = $1", slug)
+		return map[string]bool{"ok": true}, err
+	}
+	tag, err := c.Pool.Exec(ctx, "INSERT INTO prompt_owners (slug, team_id) SELECT $1, id FROM teams WHERE slug = $2 ON CONFLICT (slug) DO UPDATE SET team_id = excluded.team_id", slug, in.Team)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = problem("There is no team with that name.")
+	}
+	return map[string]bool{"ok": true}, err
 }
 
 func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 	slug := r.PathValue("slug")
+	id, team, _, err := c.owner(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	if mine := who(ctx).TeamID; mine != "" && id != "" && id != mine {
+		return nil, problem("There is no prompt with that name.")
+	}
 	versions, err := c.rows(ctx, "SELECT version, body, note, created_at FROM prompt_versions WHERE slug = $1 ORDER BY version DESC", slug)
 	if err != nil {
 		return nil, err
@@ -95,7 +153,7 @@ func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 		return nil, err
 	}
 	moves, err := c.rows(ctx, "SELECT label, from_version, to_version, reason, run_id::text, forced, moved_at, who FROM prompt_moves WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
-	return map[string]any{"slug": slug, "versions": versions, "labels": labels, "moves": moves}, err
+	return map[string]any{"slug": slug, "team": team, "versions": versions, "labels": labels, "moves": moves}, err
 }
 
 func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) {
@@ -106,7 +164,11 @@ func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) 
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	n, err := c.saveVersion(ctx, r.PathValue("slug"), in.Version, in.Note, 0)
+	slug := r.PathValue("slug")
+	if err := c.mayEdit(ctx, slug); err != nil {
+		return nil, err
+	}
+	n, err := c.saveVersion(ctx, slug, in.Version, in.Note, 0)
 	return map[string]int{"version": n}, err
 }
 
@@ -134,6 +196,11 @@ func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version
 			return err
 		}
 		if n == 1 { // the first version is live at once; there is nothing to compare it with
+			if mine := who(ctx).TeamID; mine != "" {
+				if _, err := tx.Exec(ctx, "INSERT INTO prompt_owners (slug, team_id) VALUES ($1, $2)", slug, mine); err != nil {
+					return err
+				}
+			}
 			return move(ctx, tx, slug, "production", 1, "First version", "", false)
 		}
 		return nil

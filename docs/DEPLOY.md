@@ -38,18 +38,13 @@ With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the 
    `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
 4. **Settings → Networking → Generate Domain.** Each run makes 2 to 4 model calls.
 
-## The semantic cache
+## The platform's own models
 
-Nothing to set up: the models are inside the image. `/readyz` shows `"cache":"semantic"` when they loaded and `"exact"` when they did not. The gateway needs about 300 MB; if the host stops it for using too much memory, set `CACHE_MODELS_DIR` to `none`, and the cache matches word for word only. It shares the budgets' Redis unless `CACHE_REDIS_URL` is set.
+Nothing to set up. The gateway's image holds three small models: one for the cache in English, one for the cache in Indian languages, and one that finds names and addresses for strict PII mode. `/readyz` shows them as `"cache":"semantic"`, `"cache_indian":true` and `"pii_model":true`. Everything together uses about 300 MB. The image takes several minutes to build, and about 2.7 GB of memory while it does.
 
-## Optional: strict PII mode
-
-Needs about 400 MB of memory, so it fits the trial's 1 GB per service but is tight on the Free plan's 0.5 GB.
-
-1. In the same project, **New → GitHub Repo → `tomato-ai-platform`** again. Rename the new service `guard`.
-2. In `guard`: **Settings → Root Directory** → `services/guard`, and add the variable `PORT=8082`. Do not generate a domain for it.
-3. In the gateway service add `GUARD_URL=http://guard.railway.internal:8082`.
-4. `/readyz` should now show `"pii_model":true`.
+- To use less memory, set `MODELS_COMMAND` to a single space: strict requests are then refused, and Indian languages are matched word for word. Set `CACHE_MODELS_DIR` to `none` to do the same for English.
+- To give the models a machine of their own, build the Dockerfile's `models` stage there and set `MODELS_URL` on the gateway to its private address. Nothing else changes; this is how Docker Compose runs them.
+- The cache shares the budgets' Redis unless `CACHE_REDIS_URL` is set.
 
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 

@@ -32,6 +32,7 @@ type Message struct {
 
 // Prompt is every version of one prompt and what its labels point at.
 type Prompt struct {
+	Team     string // id of the only team that may use it; empty if shared
 	Versions map[int]*Version
 	Labels   map[string]int
 }

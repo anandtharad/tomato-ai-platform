@@ -73,7 +73,8 @@ func (s *scope) add(q question, vector []byte) {
 
 type near struct {
 	question
-	dot int32
+	dot   int32
+	close float64 // exact cosine
 }
 
 // find returns the closest recent questions that point at the same things.
@@ -93,16 +94,28 @@ func (s *scope) find(vector []byte, marks uint64, ttl time.Duration, keep int) [
 	var out []near
 	for i, d := range dots[:len(s.questions)] {
 		if d >= int32(math.Floor(minDot)) && s.questions[i].marks == marks && s.questions[i].at.After(oldest) {
-			out = append(out, near{s.questions[i], d})
+			out = append(out, near{question: s.questions[i], dot: d, close: cosine(&q, s.rows[i*dim:(i+1)*dim])})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].dot != out[j].dot {
-			return out[i].dot > out[j].dot
+		if out[i].close != out[j].close {
+			return out[i].close > out[j].close
 		}
 		return out[i].at.After(out[j].at)
 	})
 	return out[:min(len(out), keep)]
+}
+
+func cosine(a *[dim]int16, b []int8) float64 {
+	var dot, aa, bb float64
+	for i, y := range b {
+		x, y := float64(a[i]), float64(y)
+		dot, aa, bb = dot+x*y, aa+x*x, bb+y*y
+	}
+	if aa == 0 || bb == 0 {
+		return 0
+	}
+	return dot / math.Sqrt(aa*bb)
 }
 
 // memory keeps the most recently used scopes.

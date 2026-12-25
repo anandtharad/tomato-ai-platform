@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"tomato/gateway/internal/store"
 )
 
 // Item is one test case. Expected is an object, compared field by field with
@@ -49,7 +51,6 @@ type result struct {
 }
 
 const (
-	evalTeam   = "evals"
 	evalBudget = 100 * 1e6 // ₹100 a month
 	stale      = "2 minutes"
 )
@@ -109,7 +110,7 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 	for _, x := range old {
 		have[fmt.Sprint(x.Item, x.Version, x.Model)] = true
 	}
-	keyID, token, err := c.Store.IssueKey(ctx, evalTeam, evalBudget, 600)
+	keyID, token, err := c.Store.IssueKey(ctx, store.EvalTeam, evalBudget, 600)
 	if err != nil {
 		return err
 	}

@@ -199,7 +199,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		status, redisState = 503, "down"
 	}
 	writeJSON(w, status, map[string]any{"redis": redisState, "upstream": upstream,
-		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": s.PIIModel != nil, "cache": s.cacheMode()})
+		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": s.PIIModel != nil, "cache": s.cacheMode(), "cache_indian": s.Cache != nil && s.Cache.Remote != nil})
 }
 
 func (s *Server) cacheMode() string {

@@ -1,10 +1,13 @@
-# Every Go program. Railway builds the last stage; Docker Compose picks stages
-# by name. The build needs nothing from outside this folder.
-FROM python:3.12-slim AS models
+# Every Go program and the platform's own models. Docker Compose picks stages by
+# name. Railway builds the last one, which holds the gateway, the console and the
+# models in one container, for a host with room for only that. The build needs
+# nothing from outside this folder.
+FROM python:3.12-slim AS files
 WORKDIR /build
-RUN pip install --no-cache-dir numpy==2.2.6 onnx==1.18.0
-COPY models/ ./
-RUN python fetch.py && python narrow.py out/judge.int8 out/judge.onnx && rm out/judge.int8
+RUN pip install --no-cache-dir torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir transformers==5.27.1 onnx==1.18.0 onnxruntime==1.22.1 numpy==2.2.6 sentencepiece protobuf
+COPY models/build.py models/narrow.py ./
+RUN python build.py
 
 FROM golang:1.24-bookworm AS build
 WORKDIR /src
@@ -25,9 +28,27 @@ ENTRYPOINT ["/console"]
 
 # glibc and libstdc++ are here for ONNX Runtime, which judges look-alike questions.
 FROM gcr.io/distroless/cc-debian12:nonroot AS gateway
-COPY --from=models /build/out /models
+COPY --from=files /build/out/embed.* /build/out/judge.* /build/out/libonnxruntime.so /models/
 COPY --from=build /out/gateway /out/console /out/healthcheck /
-# GOMEMLIMIT keeps the Go side near 200 MB; the models take about 200 MB more, and the smallest host has 512.
+# GOMEMLIMIT keeps the Go side near 200 MB, as the smallest host has 512 in all.
 ENV CACHE_MODELS_DIR=/models MALLOC_ARENA_MAX=2 GOMEMLIMIT=200MiB
+EXPOSE 8080
+CMD ["/gateway"]
+
+FROM python:3.12-slim AS models
+WORKDIR /app
+COPY models/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY models/serve.py .
+COPY --from=files /build/out/kavach.* /build/out/nandi.* files/
+ENV MALLOC_ARENA_MAX=2 PYTHONDONTWRITEBYTECODE=1
+USER nobody
+EXPOSE 8082
+CMD ["python", "serve.py"]
+
+FROM models AS together
+COPY --from=files /build/out/embed.* /build/out/judge.* /build/out/libonnxruntime.so /models/
+COPY --from=build /out/gateway /out/console /out/healthcheck /
+ENV CACHE_MODELS_DIR=/models GOMEMLIMIT=160MiB MODELS_COMMAND="python /app/serve.py"
 EXPOSE 8080
 CMD ["/gateway"]

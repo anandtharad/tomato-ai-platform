@@ -179,3 +179,25 @@ def test_blocked_topics_are_checked_first():
     with pytest.raises(Exception) as e:
         ask(ai, "Which political party should I vote for in the election?")
     assert e.value.status_code == 403
+
+
+INDIAN = json.loads(http("GET", "/readyz")[2]).get("cache_indian")
+indian = pytest.mark.skipif(not INDIAN, reason="no model service")
+
+
+@indian
+@pytest.mark.parametrize("a,b", [("मेरा रिफंड कब आएगा?", "मेरा रिफंड कब तक आएगा?"), ("कृपया मुझे आज की खबरें सुनाओ", "मुझे आज की खबर बताओ"), ("mera refund kab aayega?", "mera refund kab tak aayega?")])
+def test_hindi_in_other_words(ai, a, b):
+    assert ask(ai, a)[0] == "miss"
+    time.sleep(0.6)
+    kind, _, h = ask(ai, b)
+    assert kind == "hit-similar" and 0.9 <= float(h["x-tomato-cache-score"]) <= 1
+
+
+@indian
+@pytest.mark.parametrize("a,b", [("मेरा रिफंड कब आएगा?", "मेरा ऑर्डर कब आएगा?"), ("सुबह सात बजे का अलार्म लगाओ", "सुबह पांच बजे का अलार्म लगाओ"), ("मुझे रिफंड मिल गया है", "मुझे रिफंड नहीं मिला है"),
+                                 ("order cancel karna hai", "order cancel nahi karna hai"), ("मेरा खाना कब आएगा", "Where is my food?")])
+def test_hindi_lookalikes_are_not_confused(ai, a, b):
+    ask(ai, a)
+    time.sleep(0.6)
+    assert ask(ai, b)[0] == "miss"
