@@ -5,8 +5,7 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
 1. Sign in at [railway.com](https://railway.com) with the GitHub account that owns this repository.
 2. **New Project → Deploy from GitHub repo →** `tomato-ai-platform`.
 3. In the project, add **Database → PostgreSQL**, then **Database → Redis**.
-4. Open the `tomato-ai-platform` service → **Settings → Root Directory** → `services/gateway`.
-5. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key.
+4. Open the `tomato-ai-platform` service. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key.
 
    ```
    DATABASE_URL=${{Postgres.DATABASE_URL}}
@@ -18,8 +17,8 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
    CHAOS_ENABLED=true
    GLOBAL_DAILY_CAP_INR=500
    ```
-6. **Settings → Networking → Generate Domain.**
-7. Check it: `curl https://<domain>/readyz` should list both providers with `"upstream":"live"`.
+5. **Settings → Networking → Generate Domain.**
+6. Check it: `curl https://<domain>/readyz` should list both providers with `"upstream":"live"`.
 
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 
