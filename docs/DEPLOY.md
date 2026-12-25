@@ -13,13 +13,14 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
    KEY_PEPPER=
    GROQ_API_KEY=
    GOOGLE_API_KEY=
+   OPENROUTER_API_KEY=
    EVAL_HOOKS_ENABLED=true
    CHAOS_ENABLED=true
    GLOBAL_DAILY_CAP_INR=500
    ```
 5. **Settings → Networking → Generate Domain.**
-6. Check it: `curl https://<domain>/readyz` should list both providers with `"upstream":"live"`.
+6. Check it: `curl https://<domain>/readyz` should list your providers with `"upstream":"live"`.
 
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 
-**Free provider quotas are small.** On 2026-12-25 Groq's free tier reported 100 requests per model per day. When a quota runs out the gateway moves to the next model, but a long test run can exhaust them all.
+**Free provider quotas are small.** On 2026-12-25 Groq's free tier reported 100 requests per model per day, and OpenRouter documents 50 a day in total. When a quota runs out the gateway moves to the next model, but a long test run can exhaust them all.

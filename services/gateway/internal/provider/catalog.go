@@ -30,6 +30,10 @@ type Provider struct {
 	SchemaNoTools     bool   `json:"schema_no_tools"`
 	ThoughtSignatures bool   `json:"thought_signatures"`
 
+	// Backup providers are tried only after every other one, whatever the policy:
+	// free tiers would otherwise win "cheapest" and exhaust their tiny quotas.
+	Backup bool `json:"backup"`
+
 	Models []*Model `json:"models"`
 	key    string
 }
@@ -40,6 +44,7 @@ type Model struct {
 	Out        float64 `json:"out"`
 	CachedIn   float64 `json:"cached"`
 	CacheWrite float64 `json:"cache_write"`
+	Free       bool    `json:"free"`
 	// Above LongOver prompt tokens the whole request is billed at a multiple.
 	LongOver int     `json:"long_over"`
 	LongInX  float64 `json:"long_in_x"`
@@ -116,7 +121,7 @@ func Load(path, mockURL string) (*Catalog, error) {
 			return nil, fmt.Errorf("catalog: provider %s has unknown protocol %q", p.Name, p.Protocol)
 		}
 		for _, m := range p.Models {
-			if m.In <= 0 || m.Out <= 0 {
+			if !m.Free && (m.In <= 0 || m.Out <= 0) {
 				return nil, fmt.Errorf("catalog: %s/%s has no price", p.Name, m.ID)
 			}
 			m.Provider = p

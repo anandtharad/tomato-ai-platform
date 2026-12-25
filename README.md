@@ -1,8 +1,8 @@
 # Tomato AI Platform
 
-One OpenAI-compatible endpoint in front of five LLM providers, with routing, fallback, circuit breaking, rate limits and ₹ budgets per team.
+One OpenAI-compatible endpoint in front of six LLM providers, with routing, fallback, circuit breaking, rate limits and ₹ budgets per team.
 
-**Status: the gateway works, checked live against Groq and Gemini and in simulation against all five providers.** See [What is not built](#what-is-not-built).
+**Status: the gateway works, checked live against Groq, Gemini and OpenRouter, and in simulation against all six providers.** See [What is not built](#what-is-not-built).
 
 ## Run it
 
@@ -21,7 +21,7 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 1. **Authenticate** against an in-memory snapshot of teams and keys. Postgres can be down.
 2. **Blocked topics**: keyword match on user messages, 403 if it hits.
 3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
-4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers.
+4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers. Free backup providers always come last.
 5. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
 6. **Reply**, then settle the exact cost and write a trace after the response is finished.
 
