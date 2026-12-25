@@ -19,7 +19,7 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 ## What happens to a request
 
 1. **Authenticate** against an in-memory snapshot of teams and keys. Postgres can be down.
-2. **Guard**: phone numbers, emails, Aadhaar, PAN, UPI, cards and GSTINs become placeholders such as `[PHONE_1]`, in any Indian script's digits. Providers, traces and logs only ever see the placeholders. Then blocked topics: a keyword match on user messages, 403 if it hits.
+2. **Guard**: phone numbers, emails, Aadhaar, PAN, UPI, cards, GSTINs and OTPs become placeholders such as `[PHONE_1]`, in any Indian script's digits. Providers, traces and logs only ever see the placeholders. Then blocked topics: a keyword match on user messages, 403 if it hits.
 3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
 4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers. Free backup providers always come last.
 5. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
@@ -52,7 +52,7 @@ A separate service, `console`, moves traces from the Redis queue into Postgres a
 | `/dashboard/` | response times, spend by team, model health, and every request; password in `CONSOLE_PASSWORD` |
 | `:9090/metrics` | Prometheus, private network only |
 
-Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and OTPs in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model in `services/guard`. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
+Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model in `services/guard`. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
 
 `logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
 
