@@ -131,9 +131,9 @@ const (
 
 // execute walks the plan until a provider answers. Falling back is preferred to
 // retrying; only when every candidate has failed does it back off and go again.
-// Non-streaming calls are read to the end here, so they can fall back even
+// With whole set the reply is read to the end here, so it can fall back even
 // after a mid-response failure.
-func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.Model, chaos map[string]bool, rec *trace.Record, waited *time.Duration, wasted *int64) outcome {
+func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.Model, chaos map[string]bool, rec *trace.Record, waited *time.Duration, wasted *int64, whole bool) outcome {
 	deadline := time.Now().Add(precommitLimit)
 	var last *provider.Error
 	var retry, resting []*provider.Model
@@ -143,7 +143,7 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 	try := func(m *provider.Model, done func(route.Result)) (*call, bool) {
 		start := time.Now()
 		c, err := s.open(ctx, m, r, done, waited, hurry)
-		if err == nil && !r.Stream {
+		if err == nil && whole {
 			err = s.finish(c, r)
 			if err != nil {
 				u, _ := usageOf(c, r)

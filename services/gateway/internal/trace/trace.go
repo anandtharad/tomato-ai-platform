@@ -26,36 +26,39 @@ type Attempt struct {
 	Ms       int64  `json:"ms"`
 }
 
-// Record holds metadata only. Prompts and outputs are not recorded until PII
-// redaction exists.
+// Record is one request. Input and Output are redacted before they get here.
 type Record struct {
-	RequestID        string    `json:"request_id"`
-	Time             time.Time `json:"ts"`
-	TeamID           string    `json:"team_id"`
-	Team             string    `json:"team"`
-	KeyID            string    `json:"key_id"`
-	Policy           string    `json:"policy"`
-	RequestedModel   string    `json:"requested_model"`
-	Provider         string    `json:"provider"`
-	Model            string    `json:"model"`
-	Status           int       `json:"status"`
-	ErrorType        string    `json:"error_type,omitempty"`
-	Stream           bool      `json:"stream"`
-	Tools            bool      `json:"tools"`
-	Partial          bool      `json:"partial"`
-	PromptTokens     int       `json:"prompt_tokens"`
-	CompletionTokens int       `json:"completion_tokens"`
-	CachedTokens     int       `json:"cached_tokens"`
-	UsageEstimated   bool      `json:"usage_estimated"`
-	CostMicroINR     int64     `json:"cost_micro_inr"`
-	LatencyMs        int64     `json:"latency_ms"`
-	TTFTMs           int64     `json:"ttft_ms"`
-	OverheadUs       int64     `json:"overhead_us"`
-	Fallbacks        int       `json:"fallbacks"`
-	Attempts         []Attempt `json:"attempts"`
-	BreakerSkipped   []string  `json:"breaker_skipped,omitempty"`
-	Chaos            string    `json:"chaos,omitempty"`
-	ConfigVersion    int64     `json:"config_version"`
+	RequestID        string         `json:"request_id"`
+	Time             time.Time      `json:"ts"`
+	TeamID           string         `json:"team_id"`
+	Team             string         `json:"team"`
+	KeyID            string         `json:"key_id"`
+	Policy           string         `json:"policy"`
+	RequestedModel   string         `json:"requested_model"`
+	Provider         string         `json:"provider"`
+	Model            string         `json:"model"`
+	Status           int            `json:"status"`
+	ErrorType        string         `json:"error_type,omitempty"`
+	Stream           bool           `json:"stream"`
+	Tools            bool           `json:"tools"`
+	Partial          bool           `json:"partial"`
+	PromptTokens     int            `json:"prompt_tokens"`
+	CompletionTokens int            `json:"completion_tokens"`
+	CachedTokens     int            `json:"cached_tokens"`
+	UsageEstimated   bool           `json:"usage_estimated"`
+	CostMicroINR     int64          `json:"cost_micro_inr"`
+	LatencyMs        int64          `json:"latency_ms"`
+	TTFTMs           int64          `json:"ttft_ms"`
+	OverheadUs       int64          `json:"overhead_us"`
+	Fallbacks        int            `json:"fallbacks"`
+	Attempts         []Attempt      `json:"attempts"`
+	BreakerSkipped   []string       `json:"breaker_skipped,omitempty"`
+	Chaos            string         `json:"chaos,omitempty"`
+	ConfigVersion    int64          `json:"config_version"`
+	PII              map[string]int `json:"pii,omitempty"`
+	SchemaRepaired   bool           `json:"schema_repaired"`
+	Input            string         `json:"input,omitempty"`
+	Output           string         `json:"output,omitempty"`
 }
 
 type Recorder struct {

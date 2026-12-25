@@ -1,0 +1,211 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"time"
+
+	"tomato/gateway/internal/llm"
+	"tomato/gateway/internal/pii"
+	"tomato/gateway/internal/provider"
+	"tomato/gateway/internal/route"
+	"tomato/gateway/internal/schema"
+	"tomato/gateway/internal/trace"
+)
+
+const (
+	traceClip    = 8000
+	repairPrompt = "Your previous reply did not satisfy the required JSON schema. Problems:\n%s\nReply with only the corrected JSON."
+)
+
+// checked validates a complete reply and, if it is wrong, asks once for a
+// correction. It returns the call to report, its choices, what earlier calls
+// used, and the remaining problem if the repair failed too.
+func (s *Server) checked(ctx context.Context, r *llm.Request, plan []*provider.Model, chaos map[string]bool, rec *trace.Record,
+	waited *time.Duration, cost *int64, ck *schema.Checker, first outcome) (outcome, []llm.Choice, llm.Usage, string) {
+	choices := first.call.agg.Result()
+	problem := inspect(ck, choices)
+	if problem == "" {
+		return first, choices, llm.Usage{}, ""
+	}
+	// The provider did its job; the call is paid for and then replaced.
+	c := first.call
+	c.report(route.Success)
+	c.close()
+	used, est := usageOf(c, r)
+	*cost += c.model.CostMicroINR(used, s.FXInrPerUSD)
+	rec.UsageEstimated = est
+	rec.Provider, rec.Model = c.model.Provider.Name, c.model.ID
+	if len(choices) > 1 {
+		return outcome{}, nil, used, problem
+	}
+
+	fix := *r
+	fix.Messages = append(append([]llm.Message(nil), r.Messages...),
+		llm.Message{Role: "assistant", Content: quote(orBlank(*choices[0].Message.Content))},
+		llm.Message{Role: "user", Content: quote(fmt.Sprintf(repairPrompt, problem))})
+	same := []*provider.Model{c.model}
+	for _, m := range plan {
+		if m != c.model {
+			same = append(same, m)
+		}
+	}
+	rec.SchemaRepaired = true
+	second := s.execute(ctx, &fix, same, chaos, rec, waited, cost, true)
+	if second.call == nil {
+		return outcome{}, nil, used, problem
+	}
+	choices = second.call.agg.Result()
+	if problem = inspect(ck, choices); problem == "" {
+		return second, choices, used, ""
+	}
+	second.call.report(route.Success)
+	second.call.close()
+	again, _ := usageOf(second.call, &fix)
+	*cost += second.call.model.CostMicroINR(again, s.FXInrPerUSD)
+	return outcome{}, nil, addUsage(used, again), problem
+}
+
+// inspect cleans each choice in place and describes the first problem found.
+// Tool calls, refusals and replies cut off by the caller's own token limit are
+// passed through, as OpenAI does.
+func inspect(ck *schema.Checker, choices []llm.Choice) string {
+	if ck == nil {
+		return ""
+	}
+	for i := range choices {
+		m := &choices[i].Message
+		if len(m.ToolCalls) > 0 || m.Content == nil || choices[i].FinishReason != "stop" {
+			continue
+		}
+		fixed, problem := ck.Check(*m.Content)
+		if problem != "" {
+			return problem
+		}
+		m.Content = &fixed
+	}
+	return ""
+}
+
+func orBlank(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "(empty reply)"
+	}
+	return s
+}
+
+func quote(s string) json.RawMessage {
+	b, _ := json.Marshal(s) // a string always marshals
+	return b
+}
+
+func addUsage(a, b llm.Usage) llm.Usage {
+	if a.TotalTokens == 0 {
+		return b
+	}
+	ar, aw := a.Cached()
+	br, bw := b.Cached()
+	return llm.Usage{PromptTokens: a.PromptTokens + b.PromptTokens, CompletionTokens: a.CompletionTokens + b.CompletionTokens,
+		TotalTokens: a.TotalTokens + b.TotalTokens, PromptTokensDetails: &llm.PromptDetails{CachedTokens: ar + br, CacheWriteTokens: aw + bw}}
+}
+
+type ended struct{}
+
+func (ended) Next() (llm.Chunk, error) { return llm.Chunk{}, io.EOF }
+func (ended) Close() error             { return nil }
+
+// replay turns a finished call back into a stream of its checked choices.
+func (c *call) replay(choices []llm.Choice) {
+	c.watchdog.Stop()
+	_ = c.stream.Close()
+	c.stream, c.early = ended{}, nil
+	for _, ch := range choices {
+		d := llm.Delta{Content: ch.Message.Content, Refusal: ch.Message.Refusal}
+		for i, tc := range ch.Message.ToolCalls {
+			d.ToolCalls = append(d.ToolCalls, llm.ToolCallDelta{Index: i, ToolCall: tc})
+		}
+		finish := ch.FinishReason
+		c.early = append(c.early, llm.Chunk{Choices: []llm.ChunkChoice{{Index: ch.Index, Delta: d}}},
+			llm.Chunk{Choices: []llm.ChunkChoice{{Index: ch.Index, FinishReason: &finish}}})
+	}
+}
+
+func restoreChoices(v *pii.Vault, in []llm.Choice) []llm.Choice {
+	out := append([]llm.Choice(nil), in...)
+	for i := range out {
+		m := &out[i].Message
+		if m.Content != nil {
+			// A JSON reply needs its values escaped; for plain text it is the same thing.
+			t := v.Restore(*m.Content, json.Valid([]byte(*m.Content)))
+			m.Content = &t
+		}
+		m.ToolCalls = append([]llm.ToolCall(nil), m.ToolCalls...)
+		for j := range m.ToolCalls {
+			f := &m.ToolCalls[j].Function
+			f.Arguments = v.Restore(f.Arguments, true)
+		}
+	}
+	return out
+}
+
+// restoreDelta restores one streamed delta. When a tool call or the end of the
+// choice follows held-back text, that text is flushed first.
+func restoreDelta(r *pii.Restorer, choice int, d *llm.Delta, end bool) {
+	lane := fmt.Sprintf("c%d", choice)
+	text := ""
+	if d.Content != nil {
+		text = *d.Content
+	}
+	if out := r.Push(lane, text, false, end || len(d.ToolCalls) > 0); out != "" || d.Content != nil {
+		d.Content = &out
+	}
+	calls := append([]llm.ToolCallDelta(nil), d.ToolCalls...)
+	for i := range calls {
+		f := &calls[i].Function
+		f.Arguments = r.Push(fmt.Sprintf("%s/t%d", lane, calls[i].Index), f.Arguments, true, false)
+	}
+	d.ToolCalls = calls
+}
+
+func countList(m map[string]int) string {
+	parts := make([]string, 0, len(m))
+	for k, n := range m {
+		parts = append(parts, fmt.Sprintf("%s=%d", strings.ToLower(k), n))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
+}
+
+func clip(s string) string {
+	if len(s) > traceClip {
+		return strings.ToValidUTF8(s[:traceClip], "") + "…"
+	}
+	return s
+}
+
+func traceInput(msgs []llm.Message) string {
+	b, _ := json.Marshal(msgs)
+	return clip(string(b))
+}
+
+// traceOutput redacts again: a model can produce personal data nobody sent it.
+func traceOutput(c *call, choices []llm.Choice) string {
+	if choices == nil {
+		choices = c.agg.Result()
+	}
+	v := pii.NewVault()
+	var parts []string
+	for _, ch := range choices {
+		if ch.Message.Content != nil {
+			parts = append(parts, v.Redact(*ch.Message.Content))
+		}
+		for _, t := range ch.Message.ToolCalls {
+			parts = append(parts, t.Function.Name+"("+v.Redact(t.Function.Arguments)+")")
+		}
+	}
+	return clip(strings.Join(parts, "\n"))
+}
