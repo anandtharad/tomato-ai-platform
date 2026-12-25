@@ -1,16 +1,16 @@
-# Every Go program, built from the repository root. Railway builds the last
-# stage; Docker Compose picks stages by name.
+# Every Go program. Railway builds the last stage; Docker Compose picks stages
+# by name. The build needs nothing from outside this folder.
 FROM python:3.12-slim AS models
 WORKDIR /build
 RUN pip install --no-cache-dir numpy==2.2.6 onnx==1.18.0
-COPY services/gateway/models/fetch.py services/guard/narrow.py ./
+COPY models/ ./
 RUN python fetch.py && python narrow.py out/judge.int8 out/judge.onnx && rm out/judge.int8
 
 FROM golang:1.24-bookworm AS build
 WORKDIR /src
-COPY services/gateway/go.mod services/gateway/go.sum ./
+COPY go.mod go.sum ./
 RUN go mod download
-COPY services/gateway/ .
+COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/console ./cmd/mockllm ./cmd/healthcheck \
  && CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/gateway
 

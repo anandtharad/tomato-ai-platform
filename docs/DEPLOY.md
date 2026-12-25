@@ -5,7 +5,7 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
 1. Sign in at [railway.com](https://railway.com) with the GitHub account that owns this repository.
 2. **New Project → Deploy from GitHub repo →** `tomato-ai-platform`.
 3. In the project, add **Database → PostgreSQL**, then **Database → Redis**.
-4. Open the `tomato-ai-platform` service. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key. `CONSOLE_PASSWORD` protects the dashboard and needs 12 or more characters.
+4. Open the `tomato-ai-platform` service. Set **Settings → Root Directory** to `services/gateway`. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key. `CONSOLE_PASSWORD` protects the dashboard and needs 12 or more characters.
 
    ```
    DATABASE_URL=${{Postgres.DATABASE_URL}}
