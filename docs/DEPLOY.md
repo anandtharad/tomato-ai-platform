@@ -42,7 +42,7 @@ With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the 
 
 Nothing to set up. The gateway's image holds three small models: one for the cache in English, one for the cache in Indian languages, and one that finds names and addresses for strict PII mode. `/readyz` shows them as `"cache":"semantic"`, `"cache_indian":true` and `"pii_model":true`. Everything together uses about 300 MB. The image takes several minutes to build, and about 2.7 GB of memory while it does.
 
-- To use less memory, set `MODELS_COMMAND` to a single space: strict requests are then refused, and Indian languages are matched word for word. Set `CACHE_MODELS_DIR` to `none` to do the same for English.
+- To use less memory, set `MODELS_COMMAND` to `off`: strict requests are then refused, and Indian languages are matched word for word. Set `CACHE_MODELS_DIR` to `none` to do the same for English.
 - To give the models a machine of their own, build the Dockerfile's `models` stage there and set `MODELS_URL` on the gateway to its private address. Nothing else changes; this is how Docker Compose runs them.
 - The cache shares the budgets' Redis unless `CACHE_REDIS_URL` is set.
 

@@ -122,7 +122,7 @@ func run() error {
 	})
 
 	models := env("MODELS_URL", os.Getenv("GUARD_URL")) // the older name still works
-	if cmd := strings.Fields(os.Getenv("MODELS_COMMAND")); models == "" && len(cmd) > 0 {
+	if cmd := strings.Fields(os.Getenv("MODELS_COMMAND")); models == "" && len(cmd) > 0 && cmd[0] != "off" {
 		// A small host has room for one container, so the model service runs in it.
 		// What it is sent never leaves the machine.
 		models = "http://127.0.0.1:8082"
