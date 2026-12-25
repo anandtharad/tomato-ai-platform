@@ -16,12 +16,12 @@ import (
 
 // Running totals. Reading every trace to draw the overview takes seconds once
 // there are millions, so each batch of traces also updates one small row per
-// team and per model, for every minute and every 24 minutes. The overview reads
+// team and per model, for every minute and every six. The overview reads
 // only those, whatever the traffic.
 
 const (
-	fine   = 60   // seconds; kept for a day
-	coarse = 1440 // seconds; kept as long as traces
+	fine   = 60  // seconds; kept for a day
+	coarse = 360 // seconds; kept as long as traces. Fits both the charts and midnight in India
 )
 
 // histogram counts values in buckets 5% wide, so percentiles are right to
@@ -231,7 +231,10 @@ func (c *Console) backfill(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7063)"); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, "SELECT NOT EXISTS (SELECT 1 FROM rollups) AND EXISTS (SELECT 1 FROM traces)").Scan(&needed); err != nil || !needed {
+		if err := tx.QueryRow(ctx, "SELECT NOT EXISTS (SELECT 1 FROM rollups WHERE res = $1) AND EXISTS (SELECT 1 FROM traces)", coarse).Scan(&needed); err != nil || !needed {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM rollups"); err != nil { // an older layout
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT ts, team, provider, model, status, error_type, prompt_tokens, completion_tokens, usage_estimated, cost_micro, latency_ms, ttft_ms, overhead_us,

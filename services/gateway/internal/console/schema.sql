@@ -41,6 +41,9 @@ ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_score real NOT NULL DEFAULT 0;
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_question text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS saved_micro bigint NOT NULL DEFAULT 0;
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS experiment text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS arm text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS traces_experiment ON traces (experiment, ts DESC) WHERE experiment <> '';
 
 -- Running totals for the overview; see rollup.go.
 CREATE TABLE IF NOT EXISTS rollups (

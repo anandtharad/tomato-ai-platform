@@ -100,6 +100,7 @@ func Skip(r *llm.Request) string {
 }
 
 // NewQuery must be given the request after personal data has been hidden.
+// Whatever else shapes routing belongs in policy.
 func (c *Cache) NewQuery(team, policy string, r *llm.Request) Query {
 	last := r.Messages[len(r.Messages)-1]
 	b, _ := json.Marshal([]any{team, policy, r.Model, r.Messages[:len(r.Messages)-1], last.Name, r.Temperature, r.TopP, r.MaxOut(), r.StopList(), r.Seed, r.ResponseFormat})

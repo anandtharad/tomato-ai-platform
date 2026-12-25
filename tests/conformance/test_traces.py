@@ -72,7 +72,7 @@ def test_every_request_is_recorded_whatever_happened():
 
 
 def test_overview_adds_up():
-    ai = client(new_team(name="sum-test"))
+    ai = client(new_team(name="sum-test", policy="best"))  # dear models: the page lists the 40 teams that spent most
     total = sum(ai.chat.completions.create(model="auto", messages=HI).x_tomato["cost_inr"] for _ in range(7))
     row = wait_for("api/overview?hours=1", lambda b: any(t["team"].startswith("sum-test") and t["requests"] % 7 == 0 for t in b["teams"]))
     t = next(t for t in row["teams"] if t["team"].startswith("sum-test"))

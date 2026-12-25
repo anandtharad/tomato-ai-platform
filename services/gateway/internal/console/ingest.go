@@ -127,8 +127,8 @@ func (c *Console) pause(ctx context.Context, msg string, err error) {
 
 const insert = `INSERT INTO traces (request_id, ts, team_id, team, key_id, conversation_id, policy, requested_model, provider, model, status, error_type,
  stream, tools, partial, prompt_tokens, completion_tokens, cached_tokens, usage_estimated, cost_micro, latency_ms, ttft_ms, overhead_us, fallbacks,
- attempts, breaker_skipped, chaos, config_version, pii, schema_repaired, input, output, prompt, cache, cache_score, cache_question, saved_micro)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37)
+ attempts, breaker_skipped, chaos, config_version, pii, schema_repaired, input, output, prompt, cache, cache_score, cache_question, saved_micro, experiment, arm)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39)
  ON CONFLICT (request_id) DO NOTHING`
 
 func args(r *trace.Record) []any {
@@ -145,7 +145,7 @@ func args(r *trace.Record) []any {
 	}
 	return []any{r.RequestID, r.Time, r.TeamID, r.Team, r.KeyID, t(r.ConversationID), r.Policy, t(r.RequestedModel), r.Provider, r.Model, r.Status, r.ErrorType,
 		r.Stream, r.Tools, r.Partial, r.PromptTokens, r.CompletionTokens, r.CachedTokens, r.UsageEstimated, r.CostMicroINR, r.LatencyMs, r.TTFTMs, r.OverheadUs, r.Fallbacks,
-		attempts, skipped, t(r.Chaos), r.ConfigVersion, found, r.SchemaRepaired, t(r.Input), t(r.Output), r.Prompt, r.Cache, r.CacheScore, t(r.CacheQuestion), r.SavedMicroINR}
+		attempts, skipped, t(r.Chaos), r.ConfigVersion, found, r.SchemaRepaired, t(r.Input), t(r.Output), r.Prompt, r.Cache, r.CacheScore, t(r.CacheQuestion), r.SavedMicroINR, r.Experiment, r.Arm}
 }
 
 func (c *Console) store(ctx context.Context, msgs []redis.XMessage) error {
@@ -216,6 +216,7 @@ func (c *Console) insert(ctx context.Context, recs []*trace.Record) error {
 
 func (c *Console) prune(ctx context.Context) {
 	for _, q := range []string{
+		"DELETE FROM feedback WHERE created_at < now() - interval '" + keepRows + "'",
 		"DELETE FROM rollups WHERE bucket < extract(epoch FROM now() - CASE WHEN res = 60 THEN interval '25 hours' ELSE interval '" + keepRows + "' END)",
 		"DELETE FROM traces WHERE ts < now() - interval '" + keepRows + "'",
 		"UPDATE traces SET input = '', output = '', cache_question = '' WHERE ts < now() - interval '" + keepTexts + "' AND (input <> '' OR output <> '')",

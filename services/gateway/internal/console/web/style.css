@@ -31,7 +31,7 @@ main.stale { opacity: .55; }
 section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; }
 h2 { font-size: 14px; margin: 0 0 2px; }
 h2 .state, h2 .muted { margin-left: 10px; font-weight: 500; }
-h2 .state:only-child { margin-left: 0; }
+#detail h2 .state { margin-left: 0; }
 .sub { margin: 0 0 10px; color: var(--ink-2); font-size: 13px; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); margin: 0; background: var(--line); gap: 1px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -106,3 +106,5 @@ textarea:focus-visible, .act:focus-visible { outline: 2px solid var(--s1); outli
 input[type="number"] { font-variant-numeric: tabular-nums; } input[type="checkbox"] { accent-color: var(--s1); }
 .notice { border-color: var(--good); } .notice input { font: 12.5px/1.5 var(--mono); flex: 0 1 auto; }
 .row.tight input { width: 90px; }
+.msg.pairs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); } .msg.pairs > div { min-width: 0; } .msg.pairs pre { margin-top: 4px; }
+@media (max-width: 600px) { nav { flex-wrap: wrap; gap: 2px 16px; } }
