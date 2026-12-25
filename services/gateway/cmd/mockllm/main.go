@@ -105,6 +105,9 @@ func quirk(p, model string, b obj) string {
 		if b["reasoning_effort"] == "none" {
 			return "reasoning cannot be turned off"
 		}
+		if model == "gemini-4-hydrogen" && b["reasoning_effort"] == "minimal" {
+			return "thinking level minimal is not supported for this model"
+		}
 		if msgs, ok := b["messages"].([]any); ok {
 			for _, m := range msgs {
 				calls, _ := m.(obj)["tool_calls"].([]any)

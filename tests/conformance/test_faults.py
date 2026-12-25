@@ -75,7 +75,7 @@ def test_hang_falls_back_within_the_deadline(ai):
     mode(name, "hang")
     t = time.time()
     r = ai.chat.completions.with_raw_response.create(model="auto", messages=HI)
-    assert f"{name}:timeout" in r.headers["x-tomato-attempts"] and 1.4 < time.time() - t < 3
+    assert f"{name}:timeout" in r.headers["x-tomato-attempts"] and 0.7 < time.time() - t < 3
     recovered(ai, name)
 
 

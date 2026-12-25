@@ -2,7 +2,7 @@
 
 One OpenAI-compatible endpoint in front of five LLM providers, with routing, fallback, circuit breaking, rate limits and ₹ budgets per team.
 
-**Status: the gateway works against simulated providers. It has not yet been run against a real one.** See [What is not built](#what-is-not-built).
+**Status: the gateway works, checked live against Groq and Gemini and in simulation against all five providers.** See [What is not built](#what-is-not-built).
 
 ## Run it
 
@@ -14,7 +14,7 @@ curl -XPOST localhost/api/eval/team -d '{"rpm":60,"budget_inr":100}'
 
 Then point any OpenAI SDK at `http://localhost/v1` with the returned key and `model="auto"`.
 
-For real providers, add at least two keys to `infra/.env` and run `make up`. Set `SITE_ADDRESS` to a hostname that resolves to the machine and Caddy obtains a certificate.
+For real providers, add at least two keys to `infra/.env` and run `make up`. Set `SITE_ADDRESS` to a hostname that resolves to the machine and Caddy obtains a certificate. To host it on Railway instead, see [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## What happens to a request
 
@@ -22,7 +22,7 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 2. **Blocked topics**: keyword match on user messages, 403 if it hits.
 3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
 4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers.
-5. **Call**: always streamed upstream, so a hung provider is noticed at the first token. Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
+5. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
 6. **Reply**, then settle the exact cost and write a trace after the response is finished.
 
 | Situation | Behaviour |

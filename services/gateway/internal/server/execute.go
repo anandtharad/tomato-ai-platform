@@ -79,11 +79,14 @@ func (s *Server) ttftLimit(m *provider.Model, r *llm.Request) time.Duration {
 }
 
 // open sends the request and reads until the first chunk worth showing a user.
-func (s *Server) open(ctx context.Context, m *provider.Model, r *llm.Request, report func(route.Result), waited *time.Duration) (*call, *provider.Error) {
+func (s *Server) open(ctx context.Context, m *provider.Model, r *llm.Request, report func(route.Result), waited *time.Duration, hurry bool) (*call, *provider.Error) {
 	cctx, cancel := context.WithCancel(ctx)
 	c := &call{model: m, cancel: cancel, silent: new(atomic.Bool), idle: s.IdleTimeout, waited: waited,
 		report: report, agg: llm.NewAggregator(), started: time.Now()}
 	limit := s.ttftLimit(m, r)
+	if hurry {
+		limit /= 2
+	}
 	c.watchdog = time.AfterFunc(limit, func() { c.silent.Store(true); cancel() })
 	t := time.Now()
 	stream, err := s.Client.Open(cctx, m, r)
@@ -135,10 +138,11 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 	var last *provider.Error
 	var retry, resting []*provider.Model
 	badRequests, live := 0, 0
+	hurry := true // be impatient while untried models remain, patient on the last round
 
 	try := func(m *provider.Model, done func(route.Result)) (*call, bool) {
 		start := time.Now()
-		c, err := s.open(ctx, m, r, done, waited)
+		c, err := s.open(ctx, m, r, done, waited, hurry)
 		if err == nil && !r.Stream {
 			err = s.finish(c, r)
 			if err != nil {
@@ -204,6 +208,7 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 	default:
 		return outcome{err: last}
 	}
+	hurry = false
 	for i, m := range append([]*provider.Model(nil), retry[:min(len(retry), maxRetries)]...) {
 		pause := 250 * time.Millisecond << i
 		pause = pause/2 + rand.N(pause/2)
