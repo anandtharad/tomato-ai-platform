@@ -25,7 +25,7 @@ def calls():
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_a_burst_of_the_same_question_is_one_call(ai, stream):
-    text = f"What is on the menu today, {uuid.uuid4()}?"
+    text = f"Take your time: what is on the menu today, {uuid.uuid4()}?"
 
     def one(_):
         r = ai.chat.completions.with_raw_response.create(model="auto", messages=[{"role": "user", "content": text}], stream=stream)

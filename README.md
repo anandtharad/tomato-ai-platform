@@ -84,7 +84,7 @@ Certainty (`cache_threshold`, 0.5 to 1) and lifetime (`cache_ttl_seconds`, one h
 
 Read these with care. The deciding model was trained on Quora data, so that row flatters it, and the threshold was raised from 0.8 to 0.9 after seeing these results. Some labels are debatable: Banking77 files "What are the fees for top ups?" and "What are the fees for top-ups?" under different intents. 
 
-**Indian languages**, on pairs of assistant requests from [MASSIVE](https://github.com/alexa/massive) (Amazon) set aside while the rules were written. "The same" means the same intent and the same details; the others are the closest lookalikes we could pair up.
+**Indian languages**, on pairs of assistant requests from [MASSIVE](https://github.com/alexa/massive) (Amazon) set aside while the rules were written. "The same" means the same intent and the same details; the others are lookalikes, each the most similar of 25 drawn at random.
 
 | Language | Same, and reused | Lookalikes, and wrongly reused |
 |---|---|---|
@@ -180,7 +180,16 @@ The simulator enforces the providers' documented quirks, so a request the real A
 
 **Earlier baseline**, simulated provider, 50 concurrent streams for 20 s, everything including the load generator on one 4-vCPU container: p50 2.7 ms, p95 4.9 ms, p99 6.7 ms up to the first token, 5,457 requests, no errors. Pattern redaction adds about 0.3 ms per 1,000 characters. Strict mode added 22 to 29 ms at p95 with up to 19 new 170-character messages a second on 2 threads, and 62 ms with 50 users at 24 a second; repeated text is cached. These figures are from before tracing and the cache.
 
-**On a host as small as the free one**, 1 processor and 512 MB, with the gateway, dashboard and all three models in one container, simulated provider, half English questions and half Hindi:
+**With real providers**, on the live site (Railway's free plan, free AI tiers), every stream opened in the same instant with a different question and the cache off:
+
+| Streams at once | Finished | Added by the gateway, p50 | p95 | First word, p50 | p95 | Who answered |
+|---|---|---|---|---|---|---|
+| 50 | 50 | 2.3 ms | 12.2 ms | 1.2 s | 2.7 s | 5 models at Groq and Google |
+| 100 | 99 | 27.3 ms | 82.7 ms | 2.1 s | 5.6 s | 6 models at Groq, Google and OpenRouter |
+
+The missing one was told that every provider was rate limiting us. One free account cannot take 50 requests at once, so these runs also show requests spreading over providers. Measured once each, on 2026-12-25; free quotas allow no more. The waiting is the providers'. At 100 the gateway passes 50 ms because that many connections open together on one small shared processor.
+
+**On a host as small as the free one**, 1 processor and 512 MB, with the gateway, dashboard and all three models in one container, simulated provider, 60% English questions and 40% Hindi:
 
 | Streams open at once | Added by the gateway, p50 | p95 | p99 | Failed |
 |---|---|---|---|---|

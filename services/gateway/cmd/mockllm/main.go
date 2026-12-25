@@ -173,6 +173,9 @@ func serve(w http.ResponseWriter, r *http.Request, anthropic bool, delay int) {
 	if tool != "" {
 		words, finish, out = nil, "tool_calls", 12
 	}
+	if j, _ := json.Marshal(b["messages"]); strings.Contains(string(j), "Take your time") { // so that others can arrive meanwhile
+		time.Sleep(1500 * time.Millisecond)
+	}
 	if b["stream"] != true {
 		_ = json.NewEncoder(w).Encode(obj{"choices": []obj{{"index": 0, "finish_reason": finish,
 			"message": obj{"role": "assistant", "content": strings.Join(words, " ")}}}, "usage": usage(in, out)})
