@@ -1,0 +1,85 @@
+"""The loop: ask the model, run the tools it picks, repeat. Every model call goes
+through the Tomato gateway with the ordinary OpenAI SDK."""
+import json
+import uuid
+
+import openai
+
+from shop import TOOLS, Tools
+
+MAX_TURNS = 8
+PROMPT = "refund_agent"
+
+
+def fallback_message(done):
+    if done["refund_inr"]:
+        return f"We have refunded ₹{done['refund_inr']} for this order. It should reach you in 3 to 5 working days."
+    if done["credit_inr"]:
+        return f"We are sorry about this order. We have added ₹{done['credit_inr']} of credit to your account."
+    return "We are sorry about this order. A member of our team will look into it and reply within 2 hours."
+
+
+def resolve(client, shop, order_id, complaint, fail_providers=()):
+    """Yields events for the page and ends with one 'done' event."""
+    tools, run = Tools(shop, order_id), "refund-" + uuid.uuid4().hex[:12]
+    history, calls, text = [], [], ""
+    extra = {"tomato": {"conversation_id": run, "restore_pii": True, "prompt": {"slug": PROMPT, "variables": {"order_id": order_id, "complaint": complaint}}}}
+    headers = {"X-Tomato-Chaos": "fail-provider=" + ",".join(fail_providers)} if fail_providers else {}
+    problem = None
+    try:
+        for _ in range(MAX_TURNS):
+            text, wanted, meta = "", {}, {}
+            r = client.chat.completions.with_raw_response.create(model="auto", messages=history, tools=TOOLS, stream=True,
+                                                                 stream_options={"include_usage": True}, extra_body=extra, extra_headers=headers)
+            meta = {"request_id": r.headers.get("x-request-id"), "provider": r.headers.get("x-tomato-provider"), "model": r.headers.get("x-tomato-model"),
+                    "attempts": r.headers.get("x-tomato-attempts"), "prompt": r.headers.get("x-tomato-prompt")}
+            for chunk in r.parse():
+                info = getattr(chunk, "x_tomato", None)
+                if info:
+                    meta.update(cost_inr=info["cost_inr"], latency_ms=info["latency_ms"])
+                if not chunk.choices:
+                    continue
+                d = chunk.choices[0].delta
+                if d.content:
+                    text += d.content
+                    yield {"type": "text", "text": d.content}
+                for t in d.tool_calls or []:
+                    w = wanted.setdefault(t.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    w["id"] = t.id or w["id"]
+                    w["function"]["name"] += t.function.name or ""
+                    w["function"]["arguments"] += t.function.arguments or ""
+                    extra_content = getattr(t, "extra_content", None)
+                    if extra_content:  # Gemini needs its own signature back
+                        w["extra_content"] = extra_content
+            calls.append(meta)
+            yield {"type": "call", **meta}
+            if not wanted:
+                break
+            if text:
+                yield {"type": "aside"}  # that text was thinking aloud, not the reply
+            history.append({"role": "assistant", "content": text or None, "tool_calls": [wanted[i] for i in sorted(wanted)]})
+            for i in sorted(wanted):
+                w = wanted[i]
+                try:
+                    args = json.loads(w["function"]["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    args = None
+                result = tools.call(w["function"]["name"], args)
+                yield {"type": "tool", "name": w["function"]["name"], "args": args, "result": result}
+                history.append({"role": "tool", "tool_call_id": w["id"], "content": json.dumps(result, ensure_ascii=False)})
+            text = ""
+        else:
+            problem = "The agent took too many steps."
+    except openai.APIStatusError as e:
+        problem = {"blocked_topic": "The gateway blocked this topic.", "budget_exceeded": "The agent's budget is used up."}.get(e.code, f"The gateway answered {e.status_code}.")
+    except openai.APIError:
+        problem = "The model stopped part-way."
+    done = shop.outcome(order_id)
+    if problem or not text.strip():
+        # Whatever goes wrong, the customer gets an answer and a person gets the case.
+        if not done["refund_inr"] and not done["ticket"]:
+            tools.escalate_to_human(f"{problem or 'The agent gave no reply.'} Complaint: {complaint}")
+            done = shop.outcome(order_id)
+        text = fallback_message(done)
+    yield {"type": "done", "run": run, "message": text.strip(), "outcome": done, "problem": problem, "calls": len(calls),
+           "cost_inr": sum(c.get("cost_inr", 0) for c in calls), "model_ms": sum(c.get("latency_ms", 0) for c in calls)}

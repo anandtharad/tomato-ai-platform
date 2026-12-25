@@ -22,3 +22,6 @@
 | Kavach int8 model used as published | weights rescaled to 7 bits when the image is built | on CPUs without VNNI the published file overflows: 11 of 26 test sentences came out wrong, against none after the change |
 | Evals scored partly by an LLM judge | exact field or text match only | free quotas are small, and exact answers need no judge; open-ended prompts would |
 | Prompt variables described by JSON Schema | a name and a type | that is all templates without logic can use |
+| Agent ends with a JSON verdict from the model | the outcome is read from the database | a model can claim a refund it never made |
+| Agent sets the refund amount, capped by code | code sets the amount; the model gives a reason and items | nothing to talk it into |
+| Agent in TypeScript | Python | the guard service is Python too, and the plan already allowed the official SDK in either language |

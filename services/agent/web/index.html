@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Refund agent</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<header><h1><span class="mark" aria-hidden="true"></span>Tomato refund agent</h1><a id="dash" target="_blank" rel="noopener">Open the platform dashboard</a></header>
+<main>
+  <section class="left">
+    <h2>Pick an order</h2>
+    <div id="orders" role="radiogroup" aria-label="Orders"></div>
+    <label for="complaint">Complaint</label>
+    <textarea id="complaint" rows="5" maxlength="2000"></textarea>
+    <fieldset><legend>Pretend these providers are down</legend><div id="providers"></div></fieldset>
+    <button id="go" type="button">Resolve complaint</button>
+    <p class="muted">Running an order again clears its earlier refund, so you can compare.</p>
+  </section>
+  <section class="right" aria-live="polite">
+    <h2>Reply to the customer</h2>
+    <p id="reply" class="muted">Choose an order and press Resolve complaint.</p>
+    <dl id="facts" hidden></dl>
+    <h2 id="steps-title" hidden>How it got there</h2>
+    <ol id="steps"></ol>
+  </section>
+</main>
+<script src="static/app.js"></script>
+</body>
+</html>
