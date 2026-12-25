@@ -72,6 +72,7 @@ type tally struct {
 	Asked     int            `json:"ca,omitempty"`
 	Exact     int            `json:"ce,omitempty"`
 	Similar   int            `json:"cs,omitempty"`
+	Shared    int            `json:"ch,omitempty"`
 	Saved     int64          `json:"sv,omitempty"`
 	Latency   histogram      `json:"l,omitempty"`
 	Overhead  histogram      `json:"o,omitempty"`
@@ -98,7 +99,7 @@ func (t *tally) count(r *trace.Record) {
 	t.Tokens += int64(r.PromptTokens + r.CompletionTokens)
 	t.Saved += r.SavedMicroINR
 	for on, n := range map[*int]bool{&t.Rescued: r.Fallbacks > 0 && r.Status == 200, &t.WithPII: len(r.PII) > 0, &t.Repaired: r.SchemaRepaired, &t.Estimated: r.UsageEstimated,
-		&t.Asked: r.Cache != "", &t.Exact: r.Cache == "exact", &t.Similar: r.Cache == "similar"} {
+		&t.Asked: r.Cache != "", &t.Exact: r.Cache == "exact", &t.Similar: r.Cache == "similar", &t.Shared: r.Cache == "shared"} {
 		if n {
 			*on++
 		}
@@ -111,7 +112,7 @@ func (t *tally) count(r *trace.Record) {
 		}
 	}
 	for _, a := range r.Attempts {
-		if a.Outcome != "ok" && a.Outcome != "chaos" {
+		if a.Outcome != "ok" && a.Outcome != "chaos" && a.Outcome != "shared" {
 			t.Attempts[a.Provider+"\t"+a.Model+"\t"+a.Outcome]++
 		}
 	}
@@ -127,7 +128,7 @@ func (t *tally) merge(o *tally) {
 	t.Requests, t.Failed, t.Refused = t.Requests+o.Requests, t.Failed+o.Failed, t.Refused+o.Refused
 	t.Cost, t.Tokens, t.Saved = t.Cost+o.Cost, t.Tokens+o.Tokens, t.Saved+o.Saved
 	t.Rescued, t.WithPII, t.Repaired, t.Estimated = t.Rescued+o.Rescued, t.WithPII+o.WithPII, t.Repaired+o.Repaired, t.Estimated+o.Estimated
-	t.Asked, t.Exact, t.Similar = t.Asked+o.Asked, t.Exact+o.Exact, t.Similar+o.Similar
+	t.Asked, t.Exact, t.Similar, t.Shared = t.Asked+o.Asked, t.Exact+o.Exact, t.Similar+o.Similar, t.Shared+o.Shared
 	t.Latency.merge(o.Latency)
 	t.Overhead.merge(o.Overhead)
 	t.TTFT.merge(o.TTFT)
@@ -291,7 +292,7 @@ func (c *Console) summary(ctx context.Context, start time.Time, step, res int) (
 		return nil, err
 	}
 	out := map[string]any{"totals": []any{total.row(map[string]any{"rescued": total.Rescued, "overhead_p95": total.Overhead.at(0.95), "with_pii": total.WithPII, "repaired": total.Repaired, "estimated": total.Estimated,
-		"cache_asked": total.Asked, "cache_exact": total.Exact, "cache_similar": total.Similar, "saved": rupees(total.Saved)})}}
+		"cache_asked": total.Asked, "cache_exact": total.Exact, "cache_similar": total.Similar, "cache_shared": total.Shared, "saved": rupees(total.Saved)})}}
 
 	points := []map[string]any{}
 	for _, i := range sorted(series, func(a, b int) bool { return a < b }) {
@@ -316,7 +317,7 @@ func (c *Console) summary(ctx context.Context, start time.Time, step, res int) (
 	})
 	for _, n := range order {
 		if t := byTeam[n]; t.Asked > 0 && len(users) < 10 {
-			users = append(users, map[string]any{"team": n, "asked": t.Asked, "hits": t.Exact + t.Similar, "saved": rupees(t.Saved)})
+			users = append(users, map[string]any{"team": n, "asked": t.Asked, "hits": t.Exact + t.Similar + t.Shared, "saved": rupees(t.Saved)})
 		}
 	}
 	out["cache_teams"] = users

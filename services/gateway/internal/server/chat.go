@@ -184,7 +184,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	remember, hit := s.lookup(r.Context(), w, key.Team, policy, &req, rec)
+	remember, hit, question := s.lookup(r.Context(), w, key.Team, policy, &req, rec)
 	if hit != nil {
 		tokens = hit.Usage.TotalTokens // counted for the team, though nothing is spent
 		sent := hit.Choices
@@ -195,8 +195,34 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.TotalTimeout)
+	upstream := r.Context()
+	var fl *flight
+	if question != "" {
+		var lead bool
+		if fl, lead = s.flights.join(question); lead {
+			// Others may come to depend on this reply, so our caller hanging up
+			// must not end it.
+			defer s.flights.leave(question, fl)
+			upstream = context.WithoutCancel(upstream)
+		} else {
+			done, used := s.watch(w, r, &req, fl, rec, policy, start, &waited, vault, restore)
+			fl.unwatch()
+			if done {
+				tokens = used
+				return
+			}
+			fl = nil // the shared reply failed, so ask for our own
+		}
+	}
+	ctx, cancel := context.WithTimeout(upstream, s.TotalTimeout)
 	defer cancel()
+	if fl != nil {
+		defer context.AfterFunc(r.Context(), func() {
+			if fl.abandon() {
+				cancel()
+			}
+		})()
+	}
 	// JSON cannot be repaired once sent, so a checked reply is held until it is right.
 	whole := !req.Stream || checker != nil
 	out := s.execute(ctx, &req, plan, chaos, rec, &waited, &cost, whole)
@@ -227,6 +253,17 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	c := out.call
 	defer c.close()
+	if fl != nil {
+		if whole {
+			fl.share(c.model, replayed(choices)...)
+			u, _ := usageOf(c, &req)
+			fl.share(c.model, llm.Chunk{Usage: &u})
+			fl.land()
+		} else {
+			fl.share(c.model, c.early...)
+			c.flight = fl
+		}
+	}
 	rec.Provider, rec.Model, rec.TTFTMs = c.model.Provider.Name, c.model.ID, c.ttft.Milliseconds()
 	overhead := time.Since(start) - waited
 	w.Header().Set("X-Tomato-Provider", rec.Provider)
@@ -276,18 +313,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 
 // lookup consults the cache. The function it returns stores the answer a model
 // goes on to give, if that answer is fit to be reused.
-func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Team, policy string, req *llm.Request, rec *trace.Record) (func(*call, []llm.Choice), *cache.Hit) {
+func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Team, policy string, req *llm.Request, rec *trace.Record) (remember func(*call, []llm.Choice), hit *cache.Hit, question string) {
 	skip := func(*call, []llm.Choice) {}
 	// A chaos test is about providers, so it must reach them.
 	if s.Cache == nil || !t.Cache || rec.Chaos != "" || cache.Skip(req) != "" {
 		w.Header().Set("X-Tomato-Cache", "skip")
-		return skip, nil
+		return skip, nil, ""
 	}
 	ttl := time.Duration(t.CacheTTLSeconds) * time.Second
 	q := s.Cache.NewQuery(t.ID, policy, req)
 	if hit := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, len(s.slots) > quietInflight); hit != nil {
 		s.cached.WithLabelValues(hit.Kind).Inc()
-		return skip, hit
+		return skip, hit, ""
 	}
 	rec.Cache = "miss"
 	s.cached.WithLabelValues("miss").Inc()
@@ -313,7 +350,66 @@ func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Tea
 				slog.Warn("answer not cached", "err", err)
 			}
 		}()
-	}, nil
+	}, nil, q.Key()
+}
+
+// watch answers from a reply another request is already receiving. It reports
+// false, having written nothing, if that reply fails before it can be used.
+func (s *Server) watch(w http.ResponseWriter, r *http.Request, req *llm.Request, fl *flight, rec *trace.Record, policy string, start time.Time, waited *time.Duration, vault *pii.Vault, restore bool) (done bool, tokens int) {
+	t := time.Now()
+	m := fl.takeoff(r.Context())
+	*waited += time.Since(t)
+	if m == nil {
+		if r.Context().Err() != nil {
+			rec.Status, rec.ErrorType = 499, "client_closed_request"
+			return true, 0
+		}
+		return false, 0
+	}
+	c := cachedCall()
+	c.stream, c.model, c.waited = &watcher{ctx: r.Context(), fl: fl}, m, waited
+	defer c.close()
+	if !req.Stream && s.finish(c, req) != nil && r.Context().Err() == nil {
+		return false, 0
+	}
+	rec.Provider, rec.Model, rec.Cache = "cache", m.ID, "shared"
+	rec.Attempts = []trace.Attempt{{Provider: m.Provider.Name, Model: m.ID, Outcome: "shared", Ms: time.Since(t).Milliseconds()}}
+	rec.TTFTMs = time.Since(t).Milliseconds()
+	s.cached.WithLabelValues("shared").Inc()
+	setAttemptHeaders(w, rec, policy)
+	h := w.Header()
+	h.Set("X-Tomato-Provider", rec.Provider)
+	h.Set("X-Tomato-Model", rec.Model)
+	h.Set("X-Tomato-Cache", "hit-shared")
+	h.Set("X-Tomato-Overhead-Ms", fmt.Sprintf("%.2f", float64((time.Since(start)-*waited).Microseconds())/1000))
+	meta := replyMeta{ID: "chatcmpl-" + strings.TrimPrefix(rec.RequestID, "req_"), Created: start.Unix(), Model: rec.Model}
+	account := func() llm.Usage {
+		u, est := usageOf(c, req)
+		rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated = u.PromptTokens, u.CompletionTokens, est
+		rec.SavedMicroINR = m.CostMicroINR(u, s.FXInrPerUSD)
+		return u
+	}
+	rec.Status = 200
+	defer func() { rec.Output = traceOutput(c, nil) }()
+	if req.Stream {
+		var rs *pii.Restorer
+		if restore {
+			rs = vault.Restorer()
+		}
+		s.stream(w, r, req, c, rec, meta, account, rs)
+		return true, rec.PromptTokens + rec.CompletionTokens
+	}
+	if r.Context().Err() != nil {
+		rec.Status, rec.ErrorType = 499, "client_closed_request"
+		return true, 0
+	}
+	u, choices := account(), c.agg.Result()
+	if restore {
+		choices = restoreChoices(vault, choices)
+	}
+	writeJSON(w, 200, map[string]any{"id": meta.ID, "object": "chat.completion", "created": meta.Created, "model": meta.Model,
+		"choices": choices, "usage": u, "x_tomato": s.extra(rec)})
+	return true, u.TotalTokens
 }
 
 // reusable: one finished, non-empty answer with no refusal, no tool call and no
@@ -545,6 +641,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request
 		}
 	}
 	clientGone = clientGone || r.Context().Err() != nil
+	if clientGone && c.flight != nil && !c.flight.abandon() {
+		for err = nil; err == nil; { // read on for those still watching
+			_, err = c.next()
+		}
+	}
 	rec.OverheadUs = (head + time.Since(begin) - (*c.waited - waitedBefore)).Microseconds()
 	u := account()
 	switch {

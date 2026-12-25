@@ -28,6 +28,7 @@ type call struct {
 	early    []llm.Chunk // read before the response was committed
 	ttft     time.Duration
 	started  time.Time
+	flight   *flight // others watching this reply, if any may
 }
 
 func (c *call) next() (llm.Chunk, error) {
@@ -41,10 +42,23 @@ func (c *call) next() (llm.Chunk, error) {
 		if chunk.Usage != nil {
 			c.agg.Add(chunk)
 		}
+		if c.flight != nil {
+			if chunk.Usage != nil {
+				c.flight.share(c.model, llm.Chunk{Usage: chunk.Usage})
+			}
+			if errors.Is(err, io.EOF) && c.agg.Finished(1) {
+				c.flight.land()
+			} else {
+				c.flight.end(asProviderError(err))
+			}
+		}
 		return chunk, err
 	}
 	c.watchdog.Reset(c.idle)
 	c.agg.Add(chunk)
+	if c.flight != nil {
+		c.flight.share(c.model, chunk)
+	}
 	return chunk, nil
 }
 

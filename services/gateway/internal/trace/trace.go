@@ -59,7 +59,7 @@ type Record struct {
 	Prompt           string         `json:"prompt,omitempty"` // slug@version (label)
 	PII              map[string]int `json:"pii,omitempty"`
 	SchemaRepaired   bool           `json:"schema_repaired"`
-	Cache            string         `json:"cache,omitempty"` // exact, similar or miss; empty when not eligible
+	Cache            string         `json:"cache,omitempty"` // exact, similar, shared or miss; empty when not eligible
 	CacheScore       float64        `json:"cache_score,omitempty"`
 	CacheQuestion    string         `json:"cache_question,omitempty"` // the earlier question, when worded differently
 	SavedMicroINR    int64          `json:"saved_micro_inr,omitempty"`

@@ -160,7 +160,7 @@ func (c *Console) traces(w http.ResponseWriter, r *http.Request) {
 	rows, err := c.rows(r.Context(), `SELECT `+summary+` FROM traces WHERE ($1 = '' OR team = $1) AND ($2 = '' OR provider = $2)
 		AND ($3 = '' OR conversation_id = $3) AND ($4 = '' OR request_id = $4 OR conversation_id = $4 OR team = $4)
 		AND CASE $5 WHEN 'failed' THEN status >= 500 OR partial WHEN 'refused' THEN status BETWEEN 400 AND 498 WHEN 'fallback' THEN fallbacks > 0
-			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar') WHEN 'repaired' THEN schema_repaired ELSE true END
+			WHEN 'pii' THEN pii <> '{}' WHEN 'cache' THEN cache IN ('exact','similar','shared') WHEN 'repaired' THEN schema_repaired ELSE true END
 		ORDER BY ts DESC LIMIT 100`, q.Get("team"), q.Get("provider"), q.Get("conversation"), q.Get("q"), q.Get("show"))
 	reply(w, rows, err)
 }

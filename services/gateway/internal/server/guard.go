@@ -131,16 +131,20 @@ func cachedCall() *call {
 func (c *call) replay(choices []llm.Choice) {
 	c.watchdog.Stop()
 	_ = c.stream.Close()
-	c.stream, c.early = ended{}, nil
+	c.stream, c.early = ended{}, replayed(choices)
+}
+
+func replayed(choices []llm.Choice) (out []llm.Chunk) {
 	for _, ch := range choices {
 		d := llm.Delta{Content: ch.Message.Content, Refusal: ch.Message.Refusal}
 		for i, tc := range ch.Message.ToolCalls {
 			d.ToolCalls = append(d.ToolCalls, llm.ToolCallDelta{Index: i, ToolCall: tc})
 		}
 		finish := ch.FinishReason
-		c.early = append(c.early, llm.Chunk{Choices: []llm.ChunkChoice{{Index: ch.Index, Delta: d}}},
+		out = append(out, llm.Chunk{Choices: []llm.ChunkChoice{{Index: ch.Index, Delta: d}}},
 			llm.Chunk{Choices: []llm.ChunkChoice{{Index: ch.Index, FinishReason: &finish}}})
 	}
+	return out
 }
 
 func restoreChoices(v *pii.Vault, in []llm.Choice) []llm.Choice {
