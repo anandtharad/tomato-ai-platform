@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -73,16 +74,6 @@ func (c *Console) rows(ctx context.Context, q string, a ...any) ([]map[string]an
 	return out, err
 }
 
-// A failure is ours or a provider's (5xx, or a stream cut short). Rate limits,
-// budgets and policy blocks are the platform working, so they count as refused.
-const stats = `count(*)::int AS requests,
- count(*) FILTER (WHERE status >= 500 OR error_type = 'provider_stream_interrupted')::int AS failed,
- count(*) FILTER (WHERE status BETWEEN 400 AND 498)::int AS refused,
- (sum(cost_micro) / 1e6)::float8 AS spend,
- sum(prompt_tokens + completion_tokens)::bigint AS tokens,
- percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE status = 200) AS p50,
- percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE status = 200) AS p95`
-
 func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
 	if hours < 1 || hours > 14*24 {
@@ -90,40 +81,36 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	out := map[string]any{"hours": hours}
+	res := fine
+	if hours >= 24 {
+		hours, res = hours/24*24, coarse // so that buckets line up with the stored ones
+	}
 	step := hours * 60 // seconds: always 60 buckets
 	end := time.Now().Unix()/int64(step)*int64(step) + int64(step)
 	start := time.Unix(end-int64(hours)*3600, 0)
-	out["start"], out["step"] = start, step
-
-	for name, q := range map[string]string{
-		"totals": `SELECT ` + stats + `, count(*) FILTER (WHERE fallbacks > 0 AND status = 200)::int AS rescued,
-			percentile_cont(0.95) WITHIN GROUP (ORDER BY overhead_us) FILTER (WHERE status = 200) / 1000 AS overhead_p95,
-			count(*) FILTER (WHERE pii <> '{}')::int AS with_pii, count(*) FILTER (WHERE schema_repaired)::int AS repaired,
-			count(*) FILTER (WHERE usage_estimated)::int AS estimated,
-			count(*) FILTER (WHERE cache <> '')::int AS cache_asked, count(*) FILTER (WHERE cache = 'exact')::int AS cache_exact, count(*) FILTER (WHERE cache = 'similar')::int AS cache_similar,
-			(sum(saved_micro) / 1e6)::float8 AS saved FROM traces WHERE ts >= $1`,
-		"series": `SELECT (extract(epoch FROM ts - $1::timestamptz)::int / ` + strconv.Itoa(step) + `) AS bucket, ` + stats + ` FROM traces WHERE ts >= $1 GROUP BY 1 ORDER BY 1`,
-		"teams": `SELECT s.*, t.id::text AS team_id, t.budget_micro FROM (SELECT team, ` + stats + ` FROM traces WHERE ts >= $1 GROUP BY team ORDER BY spend DESC, requests DESC LIMIT 40) s
-			LEFT JOIN teams t ON t.slug = s.team ORDER BY spend DESC, requests DESC`,
-		"models": `SELECT provider, model, ` + stats + `, percentile_cont(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE status = 200) AS ttft
-			FROM traces WHERE ts >= $1 AND provider NOT IN ('', 'cache') GROUP BY 1, 2 ORDER BY requests DESC`,
-		"cache_teams": `SELECT team, count(*)::int AS asked, count(*) FILTER (WHERE cache <> 'miss')::int AS hits, (sum(saved_micro) / 1e6)::float8 AS saved
-			FROM traces WHERE ts >= $1 AND cache <> '' GROUP BY 1 ORDER BY saved DESC, hits DESC LIMIT 10`,
-		"attempts": `SELECT a->>'provider' AS provider, a->>'model' AS model, a->>'outcome' AS outcome, count(*)::int AS n
-			FROM traces, jsonb_array_elements(attempts) a WHERE ts >= $1 AND a->>'outcome' NOT IN ('ok', 'chaos') GROUP BY 1, 2, 3 ORDER BY n DESC`,
-		"refusals": `SELECT error_type, count(*)::int AS n FROM traces WHERE ts >= $1 AND error_type <> '' GROUP BY 1 ORDER BY n DESC`,
-		"pii":      `SELECT key AS kind, sum(value::int)::int AS n FROM traces, jsonb_each_text(pii) WHERE ts >= $1 GROUP BY 1 ORDER BY n DESC`,
-	} {
-		rows, err := c.rows(ctx, q, start)
-		if err != nil {
-			reply(w, nil, err)
-			return
+	out, err := c.summary(ctx, start, step, res)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	out["hours"], out["start"], out["step"] = hours, start, step
+	teams, _ := out["teams"].([]map[string]any)
+	names := make([]string, len(teams))
+	for i, t := range teams {
+		names[i], _ = t["team"].(string)
+	}
+	known, err := c.rows(ctx, "SELECT slug, id::text AS team_id, budget_micro FROM teams WHERE slug = ANY($1)", names)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	for _, k := range known {
+		if i := slices.Index(names, k["slug"].(string)); i >= 0 {
+			teams[i]["team_id"], teams[i]["budget_micro"] = k["team_id"], k["budget_micro"]
 		}
-		out[name] = rows
 	}
 	lim := &limits.Limiter{Redis: c.Redis, Now: time.Now}
-	for _, t := range out["teams"].([]map[string]any) {
+	for _, t := range teams {
 		// The budget itself lives in Redis; traces are only a record of it.
 		if id, ok := t["team_id"].(string); ok {
 			if u, err := lim.Usage(ctx, id); err == nil {

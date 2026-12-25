@@ -12,9 +12,11 @@ import (
 	"errors"
 	"log/slog"
 	"math"
-	"sort"
+	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -28,7 +30,6 @@ const (
 	DefaultThreshold = 0.9
 
 	minCosine  = 0.7 // below this two questions are not worth judging
-	scopeSize  = 300 // questions compared per team and setting, newest first
 	maxJudged  = 2
 	maxChars   = 300 // longer questions are matched word for word only
 	maxAnswer  = 32 << 10
@@ -39,6 +40,9 @@ const (
 	quietLimit = 250 * time.Millisecond
 	busyLimit  = 30 * time.Millisecond
 	idBytes    = 16
+	freshFor   = 50 * time.Millisecond // how often a busy scope asks Redis what is new
+	pageSize   = 500
+	tidyEvery  = 32 // one write in this many checks the total
 
 	index = "cache:all" // every entry by age, so the total can be capped
 )
@@ -47,6 +51,9 @@ type Cache struct {
 	Redis      redis.UniversalClient
 	Models     *Models // nil: word-for-word matches only
 	MaxEntries int64
+
+	memory memory
+	warned atomic.Int64 // when we last complained, so an outage cannot flood the log
 }
 
 // Query identifies a question. Scope covers everything that shapes the answer
@@ -55,6 +62,7 @@ type Query struct {
 	scope, id string
 	text      string // empty when only a word-for-word match is safe
 	vector    []byte
+	marks     uint64
 }
 
 type Answer struct {
@@ -111,77 +119,57 @@ func (c *Cache) NewQuery(team, policy string, r *llm.Request) Query {
 	// Only a plain question with a plain answer may match in other words. Code,
 	// pasted documents and JSON extraction turn on details too fine to judge.
 	plain := r.ResponseFormat == nil || r.ResponseFormat.Type == "text"
-	if c.Models != nil && plain && len(parts) == 1 && parts[0].ImageURL == nil && text != "" && len(text) <= maxChars && !strings.ContainsAny(text, "\n{}`") {
+	if c.Models != nil && plain && len(parts) == 1 && parts[0].ImageURL == nil && text != "" && len(text) <= maxChars && !strings.ContainsAny(text, "\n{}`") && !nonLatin(text) {
 		if v := c.Models.Embed(text); v != nil {
-			q.text, q.vector = text, v
+			q.text, q.vector, q.marks = text, v, fingerprint(text)
 		}
 	}
 	return q
 }
 
 func (q Query) entry(id string) string { return "cache:e:" + q.scope + ":" + id }
-func (q Query) list() string           { return "cache:s:" + q.scope }
+func (q Query) list() string           { return "cache:q:" + q.scope }
 
 // Find returns a stored answer no older than ttl, or nil.
 func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.Duration, busy bool) *Hit {
 	rctx, cancel := context.WithTimeout(ctx, redisLimit)
 	defer cancel()
 	var exact *redis.StringCmd
-	var near *redis.StringSliceCmd
+	var news *redis.XMessageSliceCmd
+	var s *scope
+	if q.vector != nil {
+		s = c.memory.scope(q.scope)
+	}
+	from, due := s.due()
 	_, err := c.Redis.Pipelined(rctx, func(p redis.Pipeliner) error {
 		exact = p.Get(rctx, q.entry(q.id))
-		if q.vector != nil {
-			near = p.LRange(rctx, q.list(), 0, scopeSize-1)
+		if due {
+			news = p.XRangeN(rctx, q.list(), from, "+", pageSize)
 		}
 		return nil
 	})
+	if due {
+		c.memory.grew(s.take(news.Val(), news.Err()))
+	}
 	if err != nil && !errors.Is(err, redis.Nil) {
-		slog.Warn("cache unavailable; treated as a miss", "err", err)
+		if last := c.warned.Load(); time.Now().Unix()-last > 10 && c.warned.CompareAndSwap(last, time.Now().Unix()) {
+			slog.Warn("cache did not answer in time; treated as misses", "err", err)
+		}
 		return nil
 	}
 	if a := decode(exact.Val(), ttl); a != nil {
 		return &Hit{*a, "exact", 1}
 	}
-	if near == nil {
+	if s == nil {
 		return nil
 	}
-	type candidate struct {
-		id     string
-		cosine float64
-	}
-	var found []candidate
-	seen := map[string]bool{}
-	for _, raw := range near.Val() {
-		if len(raw) <= idBytes || seen[raw[:idBytes]] {
-			continue
-		}
-		seen[raw[:idBytes]] = true
-		if s := Similarity(q.vector, []byte(raw[idBytes:])); s >= minCosine {
-			found = append(found, candidate{hex.EncodeToString([]byte(raw[:idBytes])), s})
-		}
-	}
-	if len(found) == 0 {
-		return nil
-	}
-	sort.SliceStable(found, func(i, j int) bool { return found[i].cosine > found[j].cosine })
-	found = found[:min(len(found), 8)]
-	keys := make([]string, len(found))
-	for i, f := range found {
-		keys[i] = q.entry(f.id)
-	}
-	raws, err := c.Redis.MGet(rctx, keys...).Result()
-	if err != nil {
-		return nil
-	}
-	var alike []*Answer
-	for _, raw := range raws {
-		s, _ := raw.(string)
-		a := decode(s, ttl)
-		if a == nil || Differ(q.text, a.Question) != "" {
-			continue
-		}
-		if alike = append(alike, a); len(alike) == maxJudged {
-			break
+	var alike []question
+	mine := words(q.text)
+	for _, f := range s.find(q.vector, q.marks, ttl, 8) {
+		if f.id != q.id && !slices.ContainsFunc(alike, func(a question) bool { return a.id == f.id }) && differ(mine, words(f.text)) == "" {
+			if alike = append(alike, f.question); len(alike) == maxJudged {
+				break
+			}
 		}
 	}
 	if len(alike) == 0 {
@@ -192,7 +180,7 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 		limit = busyLimit
 	}
 	verdict := make(chan *Hit, 1)
-	go func() { verdict <- c.judge(q.text, alike, threshold, time.Now().Add(limit)) }()
+	go func() { verdict <- c.judge(ctx, q, alike, ttl, threshold, time.Now().Add(limit)) }()
 	select {
 	case h := <-verdict:
 		return h
@@ -201,20 +189,66 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 	}
 }
 
-func (c *Cache) judge(question string, alike []*Answer, threshold float64, deadline time.Time) *Hit {
-	for _, a := range alike {
+func (c *Cache) judge(ctx context.Context, q Query, alike []question, ttl time.Duration, threshold float64, deadline time.Time) *Hit {
+	for _, f := range alike {
 		if time.Now().After(deadline) {
 			return nil
 		}
-		p, err := c.Models.Same(question, a.Question, threshold)
+		p, err := c.Models.Same(q.text, f.text, threshold)
 		if errors.Is(err, errBusy) {
 			return nil
 		}
-		if err == nil && p >= threshold {
+		if err != nil || p < threshold {
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, redisLimit)
+		raw, _ := c.Redis.Get(rctx, q.entry(f.id)).Result()
+		cancel()
+		if a := decode(raw, ttl); a != nil {
 			return &Hit{*a, "similar", math.Round(p*1000) / 1000}
 		}
 	}
 	return nil
+}
+
+// due reports whether to ask Redis for questions other gateways have added, and
+// from where to read.
+func (s *scope) due() (from string, yes bool) {
+	if s == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loading || (!s.more && time.Since(s.checked) < freshFor) {
+		return "", false
+	}
+	s.loading = true
+	if s.last == "-" {
+		return "-", true
+	}
+	return "(" + s.last, true
+}
+
+// take adds what Redis returned and says how many that was.
+func (s *scope) take(news []redis.XMessage, err error) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loading, s.checked = false, time.Now()
+	if err != nil {
+		return 0
+	}
+	before := len(s.questions)
+	for _, m := range news {
+		s.last = m.ID
+		id, _ := m.Values["i"].(string)
+		text, _ := m.Values["q"].(string)
+		vector, _ := m.Values["v"].(string)
+		ms, _, _ := strings.Cut(m.ID, "-")
+		at, _ := strconv.ParseInt(ms, 10, 64)
+		s.add(question{id, text, fingerprint(text), time.UnixMilli(at)}, []byte(vector))
+	}
+	s.more = len(news) == pageSize
+	return len(s.questions) - before
 }
 
 func unix(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
@@ -234,21 +268,23 @@ func (c *Cache) Keep(ctx context.Context, q Query, a Answer, ttl time.Duration) 
 	if err != nil || len(b) > maxAnswer {
 		return err
 	}
-	id, _ := hex.DecodeString(q.id)
 	var total *redis.IntCmd
+	tidy := rand.IntN(tidyEvery) == 0
 	_, err = c.Redis.Pipelined(ctx, func(p redis.Pipeliner) error {
 		p.Set(ctx, q.entry(q.id), b, ttl)
 		if q.vector != nil {
-			p.LPush(ctx, q.list(), append(id, q.vector...))
-			p.LTrim(ctx, q.list(), 0, scopeSize-1)
+			p.XAdd(ctx, &redis.XAddArgs{Stream: q.list(), MaxLen: scopeSize, Approx: true, Values: []any{"i", q.id, "q", q.text, "v", q.vector}})
 			p.Expire(ctx, q.list(), ttl)
+			p.ZAdd(ctx, index, redis.Z{Score: float64(a.At.Add(ttl).Unix()), Member: q.list()})
 		}
 		p.ZAdd(ctx, index, redis.Z{Score: float64(a.At.Add(ttl).Unix()), Member: q.entry(q.id)})
-		p.ZRemRangeByScore(ctx, index, "-inf", "("+unix(time.Now()))
-		total = p.ZCard(ctx, index)
+		if tidy {
+			p.ZRemRangeByScore(ctx, index, "-inf", "("+unix(time.Now()))
+			total = p.ZCard(ctx, index)
+		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !tidy {
 		return err
 	}
 	if over := total.Val() - c.MaxEntries; over > 0 {

@@ -27,6 +27,7 @@ ENTRYPOINT ["/console"]
 FROM gcr.io/distroless/cc-debian12:nonroot AS gateway
 COPY --from=models /build/out /models
 COPY --from=build /out/gateway /out/console /out/healthcheck /
-ENV CACHE_MODELS_DIR=/models MALLOC_ARENA_MAX=2
+# GOMEMLIMIT keeps the Go side near 200 MB; the models take about 200 MB more, and the smallest host has 512.
+ENV CACHE_MODELS_DIR=/models MALLOC_ARENA_MAX=2 GOMEMLIMIT=200MiB
 EXPOSE 8080
 CMD ["/gateway"]

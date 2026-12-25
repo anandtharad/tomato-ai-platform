@@ -42,6 +42,16 @@ ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_score real NOT NULL DEFAULT 0;
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_question text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS saved_micro bigint NOT NULL DEFAULT 0;
 
+-- Running totals for the overview; see rollup.go.
+CREATE TABLE IF NOT EXISTS rollups (
+  res    integer NOT NULL,  -- seconds covered
+  bucket bigint NOT NULL,   -- unix time it starts
+  kind   text NOT NULL,
+  name   text NOT NULL,
+  data   json NOT NULL,
+  PRIMARY KEY (res, bucket, kind, name)
+) WITH (fillfactor = 50);
+
 CREATE TABLE IF NOT EXISTS datasets (
   name       text PRIMARY KEY,
   items      jsonb NOT NULL,  -- [{"variables": {...}, "expected": {...} | "text"}]

@@ -12,7 +12,8 @@ const maxEvent = 8 << 20
 // SSE reads the data payloads of a server-sent event stream.
 type SSE struct{ r *bufio.Reader }
 
-func NewSSE(r io.Reader) *SSE { return &SSE{bufio.NewReaderSize(r, 16<<10)} }
+// NewSSE keeps its buffer small: events are, and thousands of streams may be open.
+func NewSSE(r io.Reader) *SSE { return &SSE{bufio.NewReaderSize(r, 4<<10)} }
 
 // Next returns the next event's data, or io.EOF at the end of the stream.
 func (s *SSE) Next() ([]byte, error) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -454,6 +455,18 @@ func finalError(o outcome) apiErr {
 	return apiErr{502, "server_error", "provider_error", "Every provider failed. Last error: " + o.err.Outcome + ".", "", time.Second}
 }
 
+var null = json.RawMessage("null")
+
+type chunkFrame struct {
+	ID      string            `json:"id"`
+	Object  string            `json:"object"`
+	Created int64             `json:"created"`
+	Model   string            `json:"model"`
+	Choices []llm.ChunkChoice `json:"choices"`
+	Usage   any               `json:"usage,omitempty"`
+	Extra   any               `json:"x_tomato,omitempty"`
+}
+
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request, c *call, rec *trace.Record, meta replyMeta, account func() llm.Usage, restorer *pii.Restorer) {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -466,21 +479,29 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request
 	head := time.Since(rec.Time) - *c.waited
 	includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 
+	var buf bytes.Buffer // reused: a long reply has thousands of chunks
+	enc := json.NewEncoder(&buf)
+	var deadline time.Time
 	send := func(v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
+		buf.Reset()
+		buf.WriteString("data: ")
+		if err := enc.Encode(v); err != nil { // ends with a newline
 			return err
 		}
-		_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		if _, err = w.Write(append(append([]byte("data: "), b...), '\n', '\n')); err != nil {
+		buf.WriteByte('\n')
+		if now := time.Now(); deadline.Sub(now) < 20*time.Second {
+			deadline = now.Add(30 * time.Second)
+			_ = rc.SetWriteDeadline(deadline)
+		}
+		if _, err := w.Write(buf.Bytes()); err != nil {
 			return err
 		}
 		return rc.Flush()
 	}
-	frame := func(choices []llm.ChunkChoice) map[string]any {
-		f := map[string]any{"id": meta.ID, "object": "chat.completion.chunk", "created": meta.Created, "model": meta.Model, "choices": choices}
+	frame := func(choices []llm.ChunkChoice) chunkFrame {
+		f := chunkFrame{ID: meta.ID, Object: "chat.completion.chunk", Created: meta.Created, Model: meta.Model, Choices: choices}
 		if includeUsage {
-			f["usage"] = nil
+			f.Usage = null
 		}
 		return f
 	}
@@ -535,7 +556,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, req *llm.Request
 		c.report(route.Success)
 		if includeUsage {
 			f := frame([]llm.ChunkChoice{})
-			f["usage"], f["x_tomato"] = u, s.extra(rec)
+			f.Usage, f.Extra = u, s.extra(rec)
 			_ = send(f)
 		}
 	default:

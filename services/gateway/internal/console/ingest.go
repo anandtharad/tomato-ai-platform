@@ -51,6 +51,9 @@ func New(ctx context.Context, st *store.Store, r redis.UniversalClient, password
 	if err != nil {
 		return nil, err
 	}
+	if err := c.backfill(ctx); err != nil {
+		return nil, err
+	}
 	return c, c.seed(ctx)
 }
 
@@ -192,12 +195,28 @@ func (c *Console) insert(ctx context.Context, recs []*trace.Record) error {
 		for _, r := range recs {
 			b.Queue(insert, args(r)...)
 		}
-		return tx.SendBatch(ctx, b).Close()
+		res := tx.SendBatch(ctx, b)
+		stored := make([]*trace.Record, 0, len(recs))
+		for _, r := range recs {
+			tag, err := res.Exec()
+			if err != nil {
+				_ = res.Close()
+				return err
+			}
+			if tag.RowsAffected() == 1 { // one seen before is already in the totals
+				stored = append(stored, r)
+			}
+		}
+		if err := res.Close(); err != nil {
+			return err
+		}
+		return addTallies(ctx, tx, tallies(stored))
 	})
 }
 
 func (c *Console) prune(ctx context.Context) {
 	for _, q := range []string{
+		"DELETE FROM rollups WHERE bucket < extract(epoch FROM now() - CASE WHEN res = 60 THEN interval '25 hours' ELSE interval '" + keepRows + "' END)",
 		"DELETE FROM traces WHERE ts < now() - interval '" + keepRows + "'",
 		"UPDATE traces SET input = '', output = '', cache_question = '' WHERE ts < now() - interval '" + keepTexts + "' AND (input <> '' OR output <> '')",
 	} {
