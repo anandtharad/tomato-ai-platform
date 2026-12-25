@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"tomato/gateway/internal/llm"
@@ -16,6 +17,7 @@ type Vault struct {
 	byValue map[string]string
 	byToken map[string]string
 	counts  map[string]int
+	extra   map[string][]Span // what the model found, by text
 }
 
 func NewVault() *Vault {
@@ -52,7 +54,7 @@ func (v *Vault) token(kind, value string) string {
 
 // Redact replaces every find in s.
 func (v *Vault) Redact(s string) string {
-	spans := Find(s)
+	spans := merge(Find(s), v.extra[s])
 	if len(spans) == 0 {
 		return s
 	}
@@ -70,7 +72,7 @@ func (v *Vault) Redact(s string) string {
 // redactJSON redacts inside a JSON document without breaking it: a number that
 // is a phone number becomes a string.
 func (v *Vault) redactJSON(s string) string {
-	if len(Find(s)) == 0 {
+	if len(Find(s)) == 0 && len(v.extra) == 0 {
 		return s
 	}
 	dec := json.NewDecoder(strings.NewReader(s))
@@ -120,6 +122,67 @@ func (v *Vault) walk(x any) any {
 }
 
 const note = "Tokens such as [PHONE_1] or [EMAIL_1] stand for private details that are hidden from you. When you need to mention one, write its token exactly."
+
+// merge joins pattern and model finds. Overlaps become one span, so nothing
+// either of them saw is left showing.
+func merge(a, b []Span) []Span {
+	if len(b) == 0 {
+		return a
+	}
+	all := append(append([]Span(nil), a...), b...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Start < all[j].Start })
+	out := all[:1]
+	for _, s := range all[1:] {
+		last := &out[len(out)-1]
+		if s.Start >= last.End {
+			out = append(out, s)
+			continue
+		}
+		if s.End-s.Start > last.End-last.Start {
+			last.Kind = s.Kind
+		}
+		last.End = max(last.End, s.End)
+	}
+	return out
+}
+
+// Texts lists every piece of text RedactRequest will look at.
+func Texts(r *llm.Request) []string {
+	var out []string
+	var walk func(any)
+	walk = func(x any) {
+		switch y := x.(type) {
+		case string:
+			out = append(out, y)
+		case []any:
+			for _, e := range y {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range y {
+				walk(e)
+			}
+		}
+	}
+	for _, m := range r.Messages {
+		parts, _ := m.Parts()
+		for _, p := range parts {
+			out = append(out, p.Text)
+		}
+		for _, t := range m.ToolCalls {
+			var doc any
+			if json.Unmarshal([]byte(t.Function.Arguments), &doc) == nil {
+				walk(doc)
+			} else {
+				out = append(out, t.Function.Arguments)
+			}
+		}
+	}
+	return out
+}
+
+// Add supplies the model's finds, keyed by the exact text.
+func (v *Vault) Add(found map[string][]Span) { v.extra = found }
 
 // RedactRequest cleans every message in place.
 func (v *Vault) RedactRequest(r *llm.Request) error {

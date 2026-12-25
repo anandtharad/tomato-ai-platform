@@ -23,6 +23,7 @@ services:
       CHAOS_ENABLED: ${CHAOS_ENABLED:-true}
       GLOBAL_DAILY_CAP_INR: ${GLOBAL_DAILY_CAP_INR:-500}
       INR_PER_USD: ${INR_PER_USD:-92.95}
+      GUARD_URL: ${GUARD_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
@@ -37,6 +38,18 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
+
+  # Optional name and address detection: COMPOSE_PROFILES=strict GUARD_URL=http://guard:8082
+  guard:
+    profiles: [strict]
+    build: ../services/guard
+    restart: unless-stopped
+    mem_limit: 1g
+    environment: {THREADS: "${GUARD_THREADS:-2}"}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8082/healthz')"]
+      interval: 5s
+      retries: 20
 
   postgres:
     image: postgres:16-alpine

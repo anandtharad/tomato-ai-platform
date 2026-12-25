@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -208,4 +209,15 @@ func traceOutput(c *call, choices []llm.Choice) string {
 		}
 	}
 	return clip(strings.Join(parts, "\n"))
+}
+
+// modelPII fails closed: a caller who asked for strict checking must not have
+// names sent out because the checker was down.
+func (s *Server) modelPII(ctx context.Context, r *llm.Request) (map[string][]pii.Span, error) {
+	if s.PIIModel == nil {
+		return nil, errors.New("GUARD_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return s.PIIModel.Find(ctx, pii.Texts(r))
 }

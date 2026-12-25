@@ -1,4 +1,4 @@
-.PHONY: env up mock down test lint conformance
+.PHONY: env up mock mock-strict down test lint conformance
 C := docker compose -f infra/docker-compose.yml
 M := $(C) -f infra/docker-compose.mock.yml
 
@@ -10,8 +10,10 @@ up: ## real providers
 	$(C) up -d --build --wait
 mock: ## no keys needed
 	$(M) up -d --build --wait
+mock-strict: ## mock plus the PII model (downloads 280 MB)
+	COMPOSE_PROFILES=strict GUARD_URL=http://guard:8082 $(M) up -d --build --wait
 down:
-	$(M) down
+	COMPOSE_PROFILES=strict $(M) down
 lint:
 	cd services/gateway && golangci-lint run ./...
 test: ## needs a Redis; set TEST_REDIS_URL

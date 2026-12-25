@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS teams (
   blocked_topics text[] NOT NULL DEFAULT '{}',
   created_at     timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS pii_strict boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS api_keys (
   key_id      text PRIMARY KEY,
   team_id     uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE,

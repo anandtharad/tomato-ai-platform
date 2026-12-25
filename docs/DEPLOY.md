@@ -21,6 +21,15 @@ New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the
 5. **Settings → Networking → Generate Domain.**
 6. Check it: `curl https://<domain>/readyz` should list your providers with `"upstream":"live"`.
 
+## Optional: strict PII mode
+
+Needs about 400 MB of memory, so it fits the trial's 1 GB per service but is tight on the Free plan's 0.5 GB.
+
+1. In the same project, **New → GitHub Repo → `tomato-ai-platform`** again. Rename the new service `guard`.
+2. In `guard`: **Settings → Root Directory** → `services/guard`, and add the variable `PORT=8082`. Do not generate a domain for it.
+3. In the gateway service add `GUARD_URL=http://guard.railway.internal:8082`.
+4. `/readyz` should now show `"pii_model":true`.
+
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 
 **Free provider quotas are small.** On 2026-12-25 Groq's free tier reported 100 requests per model per day, and OpenRouter documents 50 a day in total. When a quota runs out the gateway moves to the next model, but a long test run can exhaust them all.

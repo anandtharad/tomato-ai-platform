@@ -29,6 +29,7 @@ type Team struct {
 	BudgetMicro      int64
 	TokenBudget      int64
 	HardStop         bool
+	PIIStrict        bool
 	BlockedTopics    []string
 }
 
@@ -85,13 +86,13 @@ func (s *Store) reloadLocked(ctx context.Context) error {
 			return err
 		}
 		teams := map[string]*Team{}
-		rows, err := tx.Query(ctx, "SELECT id::text, slug, policy, budget_micro, token_budget, hard_stop, blocked_topics FROM teams")
+		rows, err := tx.Query(ctx, "SELECT id::text, slug, policy, budget_micro, token_budget, hard_stop, blocked_topics, pii_strict FROM teams")
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			t := &Team{}
-			if err := rows.Scan(&t.ID, &t.Slug, &t.Policy, &t.BudgetMicro, &t.TokenBudget, &t.HardStop, &t.BlockedTopics); err != nil {
+			if err := rows.Scan(&t.ID, &t.Slug, &t.Policy, &t.BudgetMicro, &t.TokenBudget, &t.HardStop, &t.BlockedTopics, &t.PIIStrict); err != nil {
 				return err
 			}
 			teams[t.ID] = t
@@ -236,9 +237,9 @@ func (s *Store) CreateTeam(ctx context.Context, t Team, rpm int) (Team, string, 
 		t.BlockedTopics = []string{}
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO teams (slug, policy, budget_micro, token_budget, hard_stop, blocked_topics)
-			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id::text`,
-			t.Slug, t.Policy, t.BudgetMicro, t.TokenBudget, t.HardStop, t.BlockedTopics).Scan(&t.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO teams (slug, policy, budget_micro, token_budget, hard_stop, blocked_topics, pii_strict)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`,
+			t.Slug, t.Policy, t.BudgetMicro, t.TokenBudget, t.HardStop, t.BlockedTopics, t.PIIStrict).Scan(&t.ID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "INSERT INTO api_keys (key_id, team_id, secret_hmac, rpm) VALUES ($1,$2,$3,$4)", id, t.ID, s.hash(secret), rpm)
