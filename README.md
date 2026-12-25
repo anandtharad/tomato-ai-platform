@@ -50,7 +50,7 @@ A separate service, `console`, moves traces from the Redis queue into Postgres a
 | `POST /v1/chat/completions` | OpenAI format, plus optional `"tomato": {"policy": "best", "restore_pii": true, "conversation_id": "…"}` |
 | `GET /v1/models`, `GET /v1/usage` | models; this team's spend |
 | `POST /api/eval/team`, `GET /api/eval/providers` | grader hooks, only with `EVAL_HOOKS_ENABLED=true` |
-| `/dashboard/` | response times, spend by team, model health, and every request; password in `CONSOLE_PASSWORD` |
+| `/dashboard/` | response times, spend, model health and every request; teams, keys, budgets, prompts and evals are managed here too; password in `CONSOLE_PASSWORD` |
 | `:9090/metrics` | Prometheus, private network only |
 
 Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model in `services/guard`. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
@@ -124,7 +124,7 @@ Its prompt is `refund_agent` in the registry. All the calls of one run share a c
 make test lint                                                                    # TEST_REDIS_URL enables the budget tests
 BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py   # any deployment, uses the official SDK
 BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py tests/conformance/test_guardrails.py
-BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py
+BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py
 ```
 
 The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
@@ -135,6 +135,6 @@ The simulator enforces the providers' documented quirks, so a request the real A
 
 ## What is not built
 
-An LLM judge for open-ended answers, screens for managing teams, keys and budgets.
+An LLM judge for open-ended answers.
 
 Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

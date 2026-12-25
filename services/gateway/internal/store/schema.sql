@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS config_version (
   only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
   version  bigint NOT NULL
 );
+CREATE TABLE IF NOT EXISTS team_changes (
+  id         bigserial PRIMARY KEY,
+  team_id    uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  change     text NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS team_changes_team ON team_changes (team_id, id DESC);
 INSERT INTO config_version (version) VALUES (1) ON CONFLICT DO NOTHING;
 
 -- Any change to teams or keys, from any writer, tells every gateway to reload.

@@ -47,6 +47,7 @@ func (c *Console) admin(mux *http.ServeMux) {
 			reply(w, v, err)
 		})
 	}
+	c.teamRoutes(handle)
 	handle("GET /dashboard/api/prompts", c.listPrompts)
 	handle("GET /dashboard/api/prompts/{slug}", c.getPrompt)
 	handle("POST /dashboard/api/prompts/{slug}/versions", c.addVersion)

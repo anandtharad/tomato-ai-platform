@@ -295,7 +295,8 @@ const PAGES = {
 function here() {
   const h = decodeURIComponent(location.hash.slice(1));
   for (const [view, p] of Object.entries(PAGES)) if (p.prefix && h.startsWith(p.prefix)) return [view, h.slice(p.prefix.length)];
-  return [PAGES[h] && !PAGES[h].prefix ? h : "overview", ""];
+  const named = Object.entries(PAGES).find(([view, p]) => !p.prefix && (p.hash || view) === h);
+  return [named ? named[0] : "overview", ""];
 }
 let turn = 0;
 async function refresh(quiet) {
