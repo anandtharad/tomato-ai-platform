@@ -66,6 +66,13 @@ def test_variables_are_redacted_too(ai, slug):
     assert use(ai, slug, variables={"phone": "9876543210"})[1] == "call [PHONE_1]"
 
 
+def test_a_saved_prompt_works_at_once_on_every_gateway(ai):
+    for i in range(15):
+        s = "t_" + uuid.uuid4().hex[:8]
+        add(s, f"ECHO now {i}")
+        assert [use(ai, s)[1] for _ in range(2)] == [f"now {i}"] * 2  # one request to each replica
+
+
 def test_bad_prompts_are_refused(slug):
     out = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "{{x}}"}], "variables": {}}, ok=False)
     assert "not in the list of variables" in out["error"]

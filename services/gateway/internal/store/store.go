@@ -166,8 +166,21 @@ func loadPrompts(ctx context.Context, tx pgx.Tx, into map[string]*prompt.Prompt)
 	return rows.Err()
 }
 
-// Prompt finds a version by number, or by label when n is 0.
-func (s *Store) Prompt(slug, label string, n int) (*prompt.Version, error) {
+// Prompt finds a version by number, or by label when n is 0. If it is missing,
+// the database is checked once: it may have been saved a moment ago.
+func (s *Store) Prompt(ctx context.Context, slug, label string, n int) (*prompt.Version, error) {
+	v, err := s.lookup(slug, label, n)
+	if err != nil {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if s.refresh(ctx) == nil {
+			return s.lookup(slug, label, n)
+		}
+	}
+	return v, err
+}
+
+func (s *Store) lookup(slug, label string, n int) (*prompt.Version, error) {
 	p := s.snap.Load().prompts[slug]
 	if p == nil {
 		return nil, fmt.Errorf("there is no prompt named %q", slug)

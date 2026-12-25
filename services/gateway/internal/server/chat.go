@@ -59,7 +59,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		if label == "" {
 			label = "production"
 		}
-		v, err := s.Store.Prompt(ref.Slug, label, ref.Version)
+		v, err := s.Store.Prompt(r.Context(), ref.Slug, label, ref.Version)
 		if err == nil {
 			err = v.Apply(q, ref.Variables)
 		}
