@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
       - run: pip install -r tests/conformance/requirements.txt
       - run: make env mock
@@ -40,7 +40,7 @@ jobs:
     defaults: {run: {working-directory: services/agent}}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
       - run: pip install pytest -r requirements.txt && python -m pytest -q tests
         env: {PYTHONPATH: ".", TEST_DATABASE_URL: "postgresql://postgres:dev@localhost:5432/postgres"}
@@ -60,7 +60,7 @@ jobs:
         with: {go-version: "1.25", check-latest: true, cache-dependency-path: services/gateway/go.sum}
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
         working-directory: services/gateway
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: "3.12"}
       - run: pip install -q pip-audit && pip-audit -r services/agent/requirements.txt && pip-audit -r services/gateway/models/requirements.txt
       - name: no provider or platform keys in the history
