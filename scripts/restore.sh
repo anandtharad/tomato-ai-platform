@@ -4,17 +4,14 @@
 #   DATABASE_URL=postgres://... scripts/restore.sh file
 #
 # It refuses a database that already has teams. KEY_PEPPER must be the one the backup was
-# made with, or no team's key will work.
+# made with, or no team's key will work. The database must be at least as new a version of
+# Postgres as the one that was saved. Needs Docker.
 set -eu
 : "${DATABASE_URL:?set DATABASE_URL}"
 file=${1:?name the backup file}
-if command -v pg_restore >/dev/null && [ "$(pg_restore --version | grep -oE '[0-9]+' | head -1)" -ge 16 ]; then
-  sql() { psql "$DATABASE_URL" -Atqc "$1"; }
-  load() { pg_restore --no-owner --exit-on-error --single-transaction -d "$DATABASE_URL"; }
-else
-  sql() { docker run --rm --network host -e DATABASE_URL -e Q="$1" postgres:16-alpine sh -c 'psql "$DATABASE_URL" -Atqc "$Q"'; }
-  load() { docker run --rm -i --network host -e DATABASE_URL postgres:16-alpine sh -c 'pg_restore --no-owner --exit-on-error --single-transaction -d "$DATABASE_URL"'; }
-fi
+. "$(dirname "$0")/pg.sh"
+sql() { Q=$1 pg 'psql "$DATABASE_URL" -Atqc "$Q"'; }
+load() { pg 'pg_restore --no-owner --exit-on-error --single-transaction -d "$DATABASE_URL"'; }
 if [ "$(sql "SELECT to_regclass('public.teams') IS NOT NULL")" = t ]; then
   echo "This database is in use. Restore into an empty one." >&2
   exit 1
