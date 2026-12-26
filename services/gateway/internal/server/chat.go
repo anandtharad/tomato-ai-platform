@@ -28,8 +28,7 @@ import (
 )
 
 const (
-	defaultExpectedOutput = 512
-	quietInflight         = 8 // up to this many requests at once, the cache may take its time
+	quietInflight = 8 // up to this many requests at once, the cache may take its time
 )
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -46,11 +45,38 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, errAuth)
 		return
 	}
+	// From here every request is recorded, refused ones too.
+	rec := &trace.Record{RequestID: id, Time: start.UTC(), TeamID: key.Team.ID, Team: key.Team.Slug, KeyID: key.ID, Policy: key.Team.Policy,
+		ConfigVersion: s.Store.Version()}
+	var waited time.Duration // time spent on providers, not on us
+	defer func() {
+		rec.LatencyMs = time.Since(start).Milliseconds()
+		if rec.OverheadUs == 0 {
+			rec.OverheadUs = (time.Since(start) - waited).Microseconds()
+		}
+		s.overhead.Observe(float64(rec.OverheadUs) / 1e6)
+		s.requests.WithLabelValues(rec.Provider, rec.Model, strconv.Itoa(rec.Status)).Inc()
+		s.Recorder.Send(rec)
+	}()
+	reject := func(e apiErr) {
+		rec.Status, rec.ErrorType = e.status, e.code
+		fail(w, e)
+	}
+	if wait := s.crowd.wait(key.ID, key.RPM); wait > 0 {
+		reject(overRate(w, key, wait))
+		return
+	}
+	leave, ok := s.crowd.enter(key.Team.ID, s.TeamInflight)
+	if !ok {
+		reject(apiErr{429, "rate_limit_error", "too_many_at_once", fmt.Sprintf("Your team already has %d requests running, the most one team may have.", s.TeamInflight), "", time.Second})
+		return
+	}
+	defer leave()
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	default:
-		fail(w, apiErr{429, "rate_limit_error", "gateway_overloaded", "The gateway is at capacity. Retry shortly.", "", time.Second})
+		reject(apiErr{429, "rate_limit_error", "gateway_overloaded", "The gateway is at capacity. Retry shortly.", "", time.Second})
 		return
 	}
 	var req llm.Request
@@ -79,7 +105,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	if e := decode(w, r, &req, fill); e != nil {
-		fail(w, *e)
+		reject(*e)
 		return
 	}
 	policy := key.Team.Policy
@@ -88,36 +114,16 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !route.Policies[p] {
-			fail(w, apiErr{400, "invalid_request_error", "invalid_policy", "Policy must be cheapest, fastest or best.", "tomato.policy", 0})
+			reject(apiErr{400, "invalid_request_error", "invalid_policy", "Policy must be cheapest, fastest or best.", "tomato.policy", 0})
 			return
 		}
 		policy = p
 	}
-	rec := &trace.Record{RequestID: id, Time: start.UTC(), TeamID: key.Team.ID, Team: key.Team.Slug, KeyID: key.ID, Policy: policy,
-		Stream: req.Stream, Tools: len(req.Tools) > 0, Prompt: promptUsed, ConfigVersion: s.Store.Version()}
-	var waited time.Duration // time spent on providers, not on us
-	defer func() {
-		rec.LatencyMs = time.Since(start).Milliseconds()
-		if rec.OverheadUs == 0 {
-			rec.OverheadUs = (time.Since(start) - waited).Microseconds()
-		}
-		s.overhead.Observe(float64(rec.OverheadUs) / 1e6)
-		s.requests.WithLabelValues(rec.Provider, rec.Model, strconv.Itoa(rec.Status)).Inc()
-		s.Recorder.Send(rec)
-	}()
-	reject := func(e apiErr) {
-		rec.Status, rec.ErrorType = e.status, e.code
-		fail(w, e)
-	}
-
-	checker, err := schema.For(req.ResponseFormat)
-	if err != nil {
-		reject(apiErr{400, "invalid_request_error", "invalid_json_schema", "The JSON schema could not be used: " + err.Error(), "response_format.json_schema.schema", 0})
-		return
-	}
+	rec.Policy, rec.Stream, rec.Tools, rec.Prompt = policy, req.Stream, len(req.Tools) > 0, promptUsed
 	// Everything after this line, traces included, sees placeholders only.
 	vault := pii.NewVault()
-	if key.Team.PIIStrict || (req.Tomato != nil && req.Tomato.PII == "strict") {
+	rec.Strict = key.Team.PIIStrict || (req.Tomato != nil && req.Tomato.PII == "strict")
+	if rec.Strict {
 		found, err := s.modelPII(r.Context(), &req)
 		if err != nil {
 			slog.Error("strict PII check failed", "request_id", id, "err", err)
@@ -130,11 +136,16 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		reject(apiErr{400, "invalid_request_error", "invalid_value", "messages could not be read", "messages", 0})
 		return
 	}
+	checker, err := schema.For(req.ResponseFormat)
+	if err != nil {
+		reject(apiErr{400, "invalid_request_error", "invalid_json_schema", "The JSON schema could not be used: " + err.Error(), "response_format.json_schema.schema", 0})
+		return
+	}
 	if !vault.Empty() {
 		rec.PII = vault.Counts()
 		w.Header().Set("X-Tomato-PII-Redacted", countList(rec.PII))
 	}
-	rec.Input = traceInput(req.Messages)
+	rec.Input, rec.Settings = traceInput(req.Messages), settings(&req)
 	if req.Tomato != nil && safeID.MatchString(req.Tomato.ConversationID) {
 		rec.ConversationID = req.Tomato.ConversationID
 	}
@@ -167,28 +178,22 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		rec.Chaos = pii.NewVault().Redact(h[:min(len(h), 200)])
 	}
 
-	dec, e := s.admit(r.Context(), w, key, id, &req, plan)
+	dec, held, e := s.admit(r.Context(), w, key, id, &req, plan)
 	if e != nil {
 		reject(*e)
 		return
 	}
-	var cost int64 // everything owed for this request, failed attempts included
+	bill := s.covering(r.Context(), held, dec)
 	var tokens int
 	if dec != nil {
-		defer func() {
-			s.settles.Add(1)
-			go func() {
-				defer s.settles.Done()
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if err := s.Limits.Settle(ctx, key.Team.ID, dec.Period, id, cost, tokens); err != nil {
-					slog.Error("settle failed; spend not recorded", "request_id", id, "micro_inr", cost, "err", err)
-				}
-			}()
-		}()
+		defer func() { s.settle(key.Team.ID, *dec, id, bill.owed, tokens) }()
 	}
 
-	remember, hit, question := s.lookup(r.Context(), w, key.Team, policy+trial, &req, rec)
+	scope := policy + trial
+	if rec.Strict { // an answer kept without the strict check must not be given out with it
+		scope += "|strict"
+	}
+	remember, hit, question := s.lookup(r.Context(), w, key.Team, scope, &req, rec)
 	if hit != nil {
 		tokens = hit.Usage.TotalTokens // counted for the team, though nothing is spent
 		sent := hit.Choices
@@ -229,14 +234,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	// JSON cannot be repaired once sent, so a checked reply is held until it is right.
 	whole := !req.Stream || checker != nil
-	out := s.execute(ctx, &req, plan, chaos, rec, &waited, &cost, whole)
+	out := s.execute(ctx, &req, plan, chaos, rec, &waited, bill, whole)
 	var prior llm.Usage
 	var choices []llm.Choice
 	if out.call != nil && whole {
 		var problem string
-		if out, choices, prior, problem = s.checked(ctx, &req, plan, chaos, rec, &waited, &cost, checker, out); problem != "" {
+		if out, choices, prior, problem = s.checked(ctx, &req, plan, chaos, rec, &waited, bill, checker, vault, out); problem != "" {
 			tokens = prior.TotalTokens
-			rec.PromptTokens, rec.CompletionTokens, rec.CostMicroINR = prior.PromptTokens, prior.CompletionTokens, cost
+			rec.PromptTokens, rec.CompletionTokens, rec.CostMicroINR = prior.PromptTokens, prior.CompletionTokens, bill.owed
 			setAttemptHeaders(w, rec, policy)
 			reject(apiErr{422, "invalid_response_error", "schema_validation_failed", "The model's reply did not match the JSON schema, even after one repair attempt:\n" + problem, "response_format", 0})
 			return
@@ -248,6 +253,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	setAttemptHeaders(w, rec, policy)
 	if out.call == nil {
+		rec.CostMicroINR = bill.owed
 		if r.Context().Err() != nil {
 			rec.Status, rec.ErrorType = 499, "client_closed_request"
 			return
@@ -279,20 +285,20 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		if est {
 			s.guessed.Inc()
 		}
-		micro := c.model.CostMicroINR(u, s.FXInrPerUSD)
-		cost += micro
+		paid(rec, bill.add(c.model, u))
 		u = addUsage(prior, u)
 		tokens = u.TotalTokens
-		rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated, rec.CostMicroINR = u.PromptTokens, u.CompletionTokens, est, cost
+		rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated, rec.CostMicroINR = u.PromptTokens, u.CompletionTokens, est, bill.owed
 		rec.CachedTokens, _ = u.Cached()
-		s.cost.WithLabelValues(rec.Provider, rec.Model).Add(inr(micro))
 		return u
 	}
 	reply := replyMeta{ID: "chatcmpl-" + strings.TrimPrefix(id, "req_"), Created: start.Unix(), Model: rec.Model}
 	rec.Status = 200
 	defer func() {
-		rec.Output = traceOutput(c, choices)
-		remember(c, choices)
+		rec.Output = s.recorded(rec, c, choices)
+		if !rec.Strict || rec.Output == traceText(c, choices) {
+			remember(c, choices) // with nothing hidden in it
+		}
 		s.shadow(key.Team, &req, plan, rec)
 	}()
 	if req.Stream {
@@ -321,11 +327,20 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Team, policy string, req *llm.Request, rec *trace.Record) (remember func(*call, []llm.Choice), hit *cache.Hit, question string) {
 	skip := func(*call, []llm.Choice) {}
 	// A chaos test is about providers, so it must reach them.
-	if s.Cache == nil || !t.Cache || rec.Chaos != "" || cache.Skip(req) != "" {
+	why := cache.Skip(req)
+	switch {
+	case s.Cache == nil || !t.Cache:
+		why = "off for the team"
+	case rec.Chaos != "":
+		why = "chaos"
+	}
+	if why != "" {
+		s.cached.WithLabelValues("skip: " + why).Inc()
+		w.Header().Set("X-Tomato-Cache-Skip", why)
 		w.Header().Set("X-Tomato-Cache", "skip")
 		return skip, nil, ""
 	}
-	ttl := time.Duration(t.CacheTTLSeconds) * time.Second
+	ttl := cache.Life(req, time.Duration(t.CacheTTLSeconds)*time.Second)
 	busy := len(s.slots) > quietInflight
 	q := s.Cache.NewQuery(t.ID, policy, req, busy)
 	if hit := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, busy); hit != nil {
@@ -352,7 +367,11 @@ func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Tea
 			defer s.settles.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			if err := s.Cache.Keep(ctx, q, a, ttl); err != nil {
+			err := s.Cache.Keep(ctx, q, a, ttl)
+			switch {
+			case errors.Is(err, cache.ErrTooLarge):
+				s.cached.WithLabelValues("too_large").Inc()
+			case err != nil:
 				slog.Warn("answer not cached", "err", err)
 			}
 		}()
@@ -396,7 +415,7 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, req *llm.Request,
 		return u
 	}
 	rec.Status = 200
-	defer func() { rec.Output = traceOutput(c, nil) }()
+	defer func() { rec.Output = s.recorded(rec, c, nil) }()
 	if req.Stream {
 		var rs *pii.Restorer
 		if restore {
@@ -456,7 +475,7 @@ func (s *Server) replyFromCache(w http.ResponseWriter, r *http.Request, req *llm
 		writeJSON(w, 200, map[string]any{"id": meta.ID, "object": "chat.completion", "created": meta.Created, "model": meta.Model,
 			"choices": sent, "usage": hit.Usage, "x_tomato": s.extra(rec)})
 	}
-	rec.Output = traceOutput(c, hit.Choices) // the stored form, with placeholders
+	rec.Output = s.recorded(rec, c, hit.Choices) // the stored form, with placeholders
 }
 
 func extPolicy(r *llm.Request) string {
@@ -494,29 +513,24 @@ func setAttemptHeaders(w http.ResponseWriter, rec *trace.Record, policy string) 
 
 // admit applies rate limit and budgets. A nil Decision means Redis was down and
 // the request was let through because its team has no hard budget.
-func (s *Server) admit(ctx context.Context, w http.ResponseWriter, key *store.Key, id string, req *llm.Request, plan []*provider.Model) (*limits.Decision, *apiErr) {
+func (s *Server) admit(ctx context.Context, w http.ResponseWriter, key *store.Key, id string, req *llm.Request, plan []*provider.Model) (*limits.Decision, limits.Ask, *apiErr) {
 	t := key.Team
-	in, out := req.EstimateInput(), defaultExpectedOutput
-	if n := req.MaxOut(); n > 0 {
-		out = min(n, 2*defaultExpectedOutput)
-	}
-	out *= req.Choices()
-	guess := llm.Usage{PromptTokens: in, CompletionTokens: out, TotalTokens: in + out}
-	// Hold enough for the first choice and the first fallback, whichever costs more.
-	est := plan[0].CostMicroINR(guess, s.FXInrPerUSD)
-	if len(plan) > 1 {
-		est = max(est, plan[1].CostMicroINR(guess, s.FXInrPerUSD))
-	}
+	// Enough for the first choice. Anything dearer raises the hold when its turn comes.
+	guess := likely(plan[0], req)
+	ask := limits.Ask{TeamID: t.ID, KeyID: key.ID, RequestID: id, RPM: key.RPM, EstMicro: plan[0].CostMicroINR(guess, s.FXInrPerUSD),
+		EstTokens: guess.TotalTokens, BudgetMicro: t.BudgetMicro, TokenBudget: t.TokenBudget, HardStop: t.HardStop}
 	rctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	d, err := s.Limits.Admit(rctx, limits.Ask{TeamID: t.ID, KeyID: key.ID, RequestID: id, RPM: key.RPM, EstMicro: est,
-		EstTokens: in + out, BudgetMicro: t.BudgetMicro, TokenBudget: t.TokenBudget, HardStop: t.HardStop})
+	d, err := s.Limits.Admit(rctx, ask)
+	if err != nil || d.Verdict != "ok" {
+		s.release(t.ID, d, id) // one of the two budgets may hold it
+	}
 	if err != nil {
 		slog.Error("limits unavailable", "err", err)
 		if (t.HardStop && (t.BudgetMicro >= 0 || t.TokenBudget >= 0)) || s.Limits.GlobalCap >= 0 {
-			return nil, &apiErr{503, "server_error", "budget_unavailable", "Budgets cannot be checked right now, so the request was not sent.", "", time.Second}
+			return nil, ask, &apiErr{503, "server_error", "budget_unavailable", "Budgets cannot be checked right now, so the request was not sent.", "", time.Second}
 		}
-		return nil, nil
+		return nil, ask, nil
 	}
 	h := w.Header()
 	h.Set("X-RateLimit-Limit-Requests", strconv.Itoa(key.RPM))
@@ -527,18 +541,27 @@ func (s *Server) admit(ctx context.Context, w http.ResponseWriter, key *store.Ke
 	untilReset := time.Until(s.Limits.PeriodEnd())
 	switch d.Verdict {
 	case "ok":
-		return &d, nil
+		return &d, ask, nil
 	case "rate":
-		h.Set("X-RateLimit-Reset-Requests", d.RetryAfter.String())
-		return nil, &apiErr{429, "rate_limit_error", "rate_limit_exceeded", fmt.Sprintf("Rate limit reached: %d requests per minute for this key. Retry in %s.", key.RPM, d.RetryAfter), "", d.RetryAfter}
+		s.crowd.refuse(key.ID, key.RPM, d.RetryAfter)
+		e := overRate(w, key, d.RetryAfter)
+		return nil, ask, &e
 	case "budget":
-		return nil, &apiErr{429, "budget_exceeded", "budget_exceeded", fmt.Sprintf("Team budget of ₹%.4f for %s is used up or fully reserved (spent ₹%.4f).", inr(t.BudgetMicro), d.Period, inr(d.SpentMicro)), "", untilReset}
+		return nil, ask, &apiErr{429, "budget_exceeded", "budget_exceeded", fmt.Sprintf("Team budget of ₹%.4f for %s is used up or fully reserved (spent ₹%.4f).", inr(t.BudgetMicro), d.Period, inr(d.SpentMicro)), "", untilReset}
 	case "tokens":
-		return nil, &apiErr{429, "budget_exceeded", "token_budget_exceeded", fmt.Sprintf("Team budget of %d tokens for %s is used up or fully reserved.", t.TokenBudget, d.Period), "", untilReset}
+		return nil, ask, &apiErr{429, "budget_exceeded", "token_budget_exceeded", fmt.Sprintf("Team budget of %d tokens for %s is used up or fully reserved.", t.TokenBudget, d.Period), "", untilReset}
 	case "global":
-		return nil, &apiErr{429, "budget_exceeded", "platform_spend_cap", "The platform's daily spend cap has been reached.", "", time.Hour}
+		return nil, ask, &apiErr{429, "budget_exceeded", "platform_spend_cap", "The platform's daily spend cap has been reached.", "", time.Hour}
 	}
-	return nil, &apiErr{500, "server_error", "internal_error", "Unexpected limiter reply.", "", 0}
+	return nil, ask, &apiErr{500, "server_error", "internal_error", "Unexpected limiter reply.", "", 0}
+}
+
+func overRate(w http.ResponseWriter, key *store.Key, wait time.Duration) apiErr {
+	h := w.Header()
+	h.Set("X-RateLimit-Limit-Requests", strconv.Itoa(key.RPM))
+	h.Set("X-RateLimit-Remaining-Requests", "0")
+	h.Set("X-RateLimit-Reset-Requests", wait.String())
+	return apiErr{429, "rate_limit_error", "rate_limit_exceeded", fmt.Sprintf("Rate limit reached: %d requests per minute for this key. Retry in %s.", key.RPM, wait.Round(time.Millisecond)), "", wait}
 }
 
 func finalError(o outcome) apiErr {
@@ -549,6 +572,8 @@ func finalError(o outcome) apiErr {
 		return apiErr{503, "server_error", "all_providers_unavailable", "No provider is available.", "", 5 * time.Second}
 	case o.err.Status == 400 || o.err.Status == 413 || o.err.Status == 422:
 		return apiErr{o.err.Status, "invalid_request_error", "provider_rejected_request", o.err.Message, "", 0}
+	case o.err == errNotCovered:
+		return apiErr{429, "budget_exceeded", "budget_exceeded", "What is left of the budget does not cover the models that could still answer.", "", 0}
 	case o.err.Status == 429:
 		return apiErr{429, "rate_limit_error", "providers_rate_limited", "Every provider is rate limiting us.", "", max(o.err.RetryAfter, time.Second)}
 	case o.err.Outcome == "timeout":

@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
@@ -23,6 +25,7 @@ type Model struct {
 	URL  string
 	HTTP *http.Client
 
+	seen  atomic.Int64 // when the service last answered, in Unix seconds
 	mu    sync.Mutex
 	order *list.List
 	items map[[32]byte]*list.Element
@@ -60,6 +63,30 @@ func (m *Model) put(k [32]byte, s []Span) {
 		m.order.Remove(last)
 		delete(m.items, last.Value.(*entry).key)
 	}
+}
+
+// Alive reports whether the service answers. A recent answer is enough, so asking
+// often costs nothing.
+func (m *Model) Alive(ctx context.Context) bool {
+	if time.Now().Unix()-m.seen.Load() < 5 {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.URL+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := m.HTTP.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	m.seen.Store(time.Now().Unix())
+	return true
 }
 
 // Find returns the spans of every text.

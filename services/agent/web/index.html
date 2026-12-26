@@ -22,6 +22,7 @@
     <div class="ask">
       <label for="complaint">What the customer wrote. Change it if you like.</label>
       <textarea id="complaint" rows="3" maxlength="2000"></textarea>
+      <p id="settled" hidden></p>
       <div class="go"><fieldset><legend>Pretend a provider is down:</legend><div id="providers"></div></fieldset><button id="go" type="button">Resolve complaint</button></div>
     </div>
     <div aria-live="polite">
@@ -30,7 +31,8 @@
       <h2 id="steps-title" hidden>How it got there</h2>
       <ol id="steps"></ol>
     </div>
-    <p class="muted">Running an order again clears its earlier refund, so you can compare.</p>
+    <section id="desk" hidden><h2 id="desk-title">Handed to a person</h2><ol id="tickets"></ol></section>
+    <p class="muted">This is a demonstration. The orders are invented and no money moves.<span id="kept"></span></p>
   </section>
 </main>
 <script src="static/app.js"></script>

@@ -71,6 +71,11 @@ type Store struct {
 	pepper []byte
 	snap   atomic.Pointer[Snapshot]
 	mu     sync.Mutex // one reload at a time
+
+	fresh   atomic.Int64 // when the database last answered, in Unix seconds
+	checks  sync.Mutex   // how many unknown keys were looked up in this second
+	checked time.Time
+	left    int
 }
 
 func Open(ctx context.Context, url, pepper string) (*Store, error) {
@@ -324,6 +329,10 @@ func (s *Store) listen(ctx context.Context) error {
 	}
 }
 
+// Stale reports that the database has not answered for a while. Teams, keys and prompts
+// are still served from memory.
+func (s *Store) Stale() bool { return time.Now().Unix()-s.fresh.Load() > 30 }
+
 // refresh reloads only if the stored version moved past ours.
 func (s *Store) refresh(ctx context.Context) error {
 	s.mu.Lock()
@@ -332,6 +341,7 @@ func (s *Store) refresh(ctx context.Context) error {
 	if err := s.pool.QueryRow(ctx, "SELECT version FROM config_version").Scan(&v); err != nil {
 		return err
 	}
+	s.fresh.Store(time.Now().Unix())
 	if v == s.Version() {
 		return nil
 	}
@@ -356,7 +366,16 @@ func (s *Store) Authenticate(ctx context.Context, token string) *Key {
 	if k == nil {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		if s.refresh(ctx) != nil {
+		// Made-up keys must not turn into a stream of database reads. A real new one is
+		// announced to every gateway anyway; this only covers a missed announcement.
+		s.checks.Lock()
+		if now := time.Now(); now.Sub(s.checked) > time.Second {
+			s.checked, s.left = now, checksPerSecond
+		}
+		s.left--
+		spent := s.left < 0
+		s.checks.Unlock()
+		if spent || s.refresh(ctx) != nil {
 			return nil
 		}
 		if k = s.snap.Load().keys[id]; k == nil {
@@ -368,6 +387,8 @@ func (s *Store) Authenticate(ctx context.Context, token string) *Key {
 	}
 	return k
 }
+
+const checksPerSecond = 20
 
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -406,7 +427,12 @@ func (s *Store) CreateTeam(ctx context.Context, t Team, rpm int) (Team, string, 
 	if err != nil {
 		return t, "", err
 	}
-	return t, keyToken(id, secret), s.Reload(ctx)
+	// The team exists now, and this is the only time its key can be shown, so a failed
+	// reload must not hide it. The change is announced, and every gateway tries again.
+	if err := s.Reload(ctx); err != nil {
+		slog.Warn("a new team is not in memory yet", "team", t.Slug, "err", err)
+	}
+	return t, keyToken(id, secret), nil
 }
 
 // AddKey gives a team another key. The token is shown once and never stored.

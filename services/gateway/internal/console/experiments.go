@@ -71,6 +71,9 @@ func (c *Console) startExperiment(ctx context.Context, r *http.Request) (any, er
 	}
 	_, err := c.Pool.Exec(ctx, "INSERT INTO experiments (name, kind, team_id, model, percent) VALUES ($1,$2,$3::uuid,$4,$5)", in.Name, in.Kind, team, in.Model, in.Percent)
 	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.ConstraintName == "experiments_running" { // someone was a moment quicker
+		return nil, problem("One of that kind is already running there. Stop it first, or its results would be mixed up with this one's.")
+	}
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return nil, problem("That name has been used. Pick another, so old results stay separate.")
 	}

@@ -124,6 +124,9 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	out["health"] = c.health(ctx)
 	out["queue"] = c.queue(ctx)
+	if me.Role != "team" {
+		out["alerts"] = c.alerts(ctx)
+	}
 	reply(w, out, nil)
 }
 
@@ -207,7 +210,7 @@ func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Console) oneTrace(ctx context.Context, id string) (map[string]any, error) {
-	rows, err := c.rows(ctx, `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output,
+	rows, err := c.rows(ctx, `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output, settings,
 		extract(epoch FROM stored_at - ts)::float8 AS stored_after FROM traces WHERE request_id = $1 AND ($2 = '' OR team_id = $2)`, id, who(ctx).TeamID)
 	if err != nil {
 		return nil, err

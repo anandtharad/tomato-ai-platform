@@ -154,3 +154,5 @@ body.out { display: block; } body.out > aside, body.out > .page { display: none;
 /* trying the MCP tools */
 .tool { border-bottom: 1px solid var(--line); padding: 16px 0; } .tool > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; align-items: center; } .tool b { font-weight: 600; } .tool p { margin: 2px 0 0; color: var(--ink-2); max-width: 78ch; } .tool .row { grid-column: 1 / -1; margin: 6px 0 0; }
 .tool pre, .copy { margin: 12px 0 0; background: var(--soft); border-radius: 12px; padding: 14px 18px; font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
+#alerts { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 6px; } #alerts .state { align-items: baseline; } #alerts small { color: var(--ink-2); }
+details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }

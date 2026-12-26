@@ -13,6 +13,7 @@ import json
 import os
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -51,17 +52,36 @@ nandi, nandi_tokenizer = load("nandi")
 with open(f"{DIR}/kavach.labels.json") as f:
     LABELS = {int(k): v for k, v in json.load(f)["id2label"].items()}
 CLS, SEP = tokenizer.token_to_id("[CLS]"), tokenizer.token_to_id("[SEP]")
-detecting = threading.Semaphore(max(1, (os.cpu_count() or 1) // THREADS))
-# One at a time, apart from the above: a cache that misses costs a little money,
-# but a privacy check that waits holds up somebody's request.
-embedding = threading.Semaphore(1)
-PATIENCE = 0.3  # seconds a question may wait its turn; by then its caller has moved on
+PATIENCE = 3  # seconds, as long as the gateway waits
 
 
 class Busy(Exception):
     pass
 
 
+class Lane:
+    """So many jobs at once, and only a short queue for a short time. A caller who has
+    stopped waiting must not leave work behind for the next one to wait for."""
+
+    def __init__(self, at_once, queue, patience):
+        self.slots, self.waiting, self.patience = threading.Semaphore(at_once), threading.Semaphore(at_once + queue), patience
+
+    def __enter__(self):
+        if not self.waiting.acquire(blocking=False):
+            raise Busy
+        if not self.slots.acquire(timeout=self.patience):
+            self.waiting.release()
+            raise Busy
+
+    def __exit__(self, *_):
+        self.slots.release()
+        self.waiting.release()
+
+
+detecting = Lane(int(os.environ.get("AT_ONCE") or max(1, (os.cpu_count() or 1) // THREADS)), 16, 2)
+# Apart from the above: a cache that misses costs a little money, but a privacy check
+# that waits holds up somebody's request.
+embedding = Lane(1, 4, 0.3)
 
 
 def classify(ids):
@@ -109,13 +129,9 @@ def detect(text):
 
 def embed(text):
     ids = nandi_tokenizer.encode("task: sentence similarity | query: " + text).ids[:256]
-    if not embedding.acquire(timeout=PATIENCE):
-        raise Busy
-    try:
+    with embedding:
         x = np.array([ids], dtype=np.int64)
         v = nandi.run(None, {"input_ids": x, "attention_mask": np.ones_like(x)})[0][0][:256]
-    finally:
-        embedding.release()
     return base64.b64encode(np.rint(v / np.linalg.norm(v) * 127).astype(np.int8).tobytes()).decode()
 
 
@@ -144,7 +160,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             texts = json.loads(self.rfile.read(size))["texts"]
             name, job = JOBS[self.path]
-            self.reply(200, {name: [job(t) for t in texts]})
+            out, late = [], time.monotonic() + PATIENCE
+            for t in texts:
+                if time.monotonic() > late:
+                    raise Busy  # nobody is waiting any more
+                out.append(job(t))
+            self.reply(200, {name: out})
         except Busy:
             self.reply(503, {"error": "busy"})
         except ConnectionError:
@@ -163,6 +184,7 @@ class Server(ThreadingHTTPServer):
     # Railway's private network is IPv6; plain Docker may only have IPv4.
     address_family = socket.AF_INET6 if DUAL else socket.AF_INET
     daemon_threads = True
+    request_queue_size = 128  # so that a burst is told "busy" rather than cut off
 
     def server_bind(self):
         if DUAL:

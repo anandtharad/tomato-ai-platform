@@ -38,8 +38,8 @@ func (v *Vault) token(kind, value string) string {
 	id := kind + ":" + strings.ToLower(string(norm))
 	if kind == "PHONE" || kind == "AADHAAR" || kind == "CARD" {
 		d := onlyDigits(norm)
-		if kind == "PHONE" && len(d) > 10 {
-			d = d[len(d)-10:]
+		if kind == "PHONE" {
+			d = phone(string(norm), d)
 		}
 		id = kind + ":" + d
 	}
@@ -50,6 +50,19 @@ func (v *Vault) token(kind, value string) string {
 	t := fmt.Sprintf("[%s_%d]", kind, v.counts[kind])
 	v.byValue[id], v.byToken[t] = t, value
 	return t
+}
+
+// phone gives a number its country code, so one number written two ways is the same,
+// and numbers of two countries that end alike are not. No code means India.
+func phone(written, digits string) string {
+	digits = strings.TrimPrefix(digits, "00")
+	if strings.HasPrefix(strings.TrimSpace(written), "+") || len(digits) > 12 {
+		return digits
+	}
+	if d := strings.TrimPrefix(digits, "0"); len(d) == 10 {
+		return "91" + d
+	}
+	return digits
 }
 
 // Redact replaces every find in s.
@@ -75,10 +88,8 @@ func (v *Vault) redactJSON(s string) string {
 	if len(Find(s)) == 0 && len(v.extra) == 0 {
 		return s
 	}
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-	var doc any
-	if dec.Decode(&doc) != nil {
+	doc, err := parse(s)
+	if err != nil {
 		return v.Redact(s)
 	}
 	out, err := encode(v.walk(doc))
@@ -146,9 +157,54 @@ func merge(a, b []Span) []Span {
 	return out
 }
 
+func parse(s string) (doc any, err error) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	err = dec.Decode(&doc)
+	return doc, err
+}
+
+// redactSchema cleans the text in a JSON schema. One with nothing to hide is
+// returned as it came, byte for byte, so providers can still cache it.
+func (v *Vault) redactSchema(raw json.RawMessage) json.RawMessage {
+	doc, err := parse(string(raw))
+	if err != nil {
+		return raw
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(x any) any {
+		switch y := x.(type) {
+		case string:
+			r := v.Redact(y)
+			changed = changed || r != y
+			return r
+		case []any:
+			for i := range y {
+				y[i] = walk(y[i])
+			}
+		case map[string]any:
+			for k := range y {
+				y[k] = walk(y[k])
+			}
+		}
+		return x
+	}
+	doc = walk(doc)
+	if !changed {
+		return raw
+	}
+	s, err := encode(doc)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(s)
+}
+
 // Texts lists every piece of text RedactRequest will look at.
 func Texts(r *llm.Request) []string {
 	var out []string
+	keys := true
 	var walk func(any)
 	walk = func(x any) {
 		switch y := x.(type) {
@@ -158,24 +214,45 @@ func Texts(r *llm.Request) []string {
 			for _, e := range y {
 				walk(e)
 			}
+		case json.Number:
+			out = append(out, y.String())
 		case map[string]any:
-			for _, e := range y {
+			for k, e := range y {
+				if keys {
+					out = append(out, k)
+				} else if k == "type" || k == "$ref" || k == "format" {
+					continue // words of the schema language
+				}
 				walk(e)
 			}
 		}
 	}
 	for _, m := range r.Messages {
+		if m.Name != "" {
+			out = append(out, m.Name)
+		}
 		parts, _ := m.Parts()
 		for _, p := range parts {
 			out = append(out, p.Text)
 		}
 		for _, t := range m.ToolCalls {
-			var doc any
-			if json.Unmarshal([]byte(t.Function.Arguments), &doc) == nil {
+			if doc, err := parse(t.Function.Arguments); err == nil {
 				walk(doc)
 			} else {
 				out = append(out, t.Function.Arguments)
 			}
+		}
+	}
+	keys = false
+	for _, t := range r.Tools {
+		out = append(out, t.Function.Description)
+		if doc, err := parse(string(t.Function.Parameters)); err == nil {
+			walk(doc)
+		}
+	}
+	if f := r.ResponseFormat; f != nil && f.JSONSchema != nil {
+		if doc, err := parse(string(f.JSONSchema.Schema)); err == nil {
+			walk(doc)
 		}
 	}
 	return out
@@ -188,7 +265,7 @@ func (v *Vault) Add(found map[string][]Span) { v.extra = found }
 func (v *Vault) RedactRequest(r *llm.Request) error {
 	for i := range r.Messages {
 		m := &r.Messages[i]
-		if m.Name != "" && len(Find(m.Name)) > 0 {
+		if m.Name != "" && (len(Find(m.Name)) > 0 || len(v.extra[m.Name]) > 0) {
 			m.Name = "" // names allow no brackets, so drop rather than replace
 		}
 		if raw := bytes.TrimSpace(m.Content); len(raw) > 0 && raw[0] == '"' {
@@ -223,6 +300,15 @@ func (v *Vault) RedactRequest(r *llm.Request) error {
 			f := &m.ToolCalls[j].Function
 			f.Arguments = v.redactJSON(f.Arguments)
 		}
+	}
+	// Descriptions, examples and allowed values are read by the model too. Names of
+	// fields are left alone: they are part of the contract with the caller's code.
+	for i := range r.Tools {
+		f := &r.Tools[i].Function
+		f.Description, f.Parameters = v.Redact(f.Description), v.redactSchema(f.Parameters)
+	}
+	if f := r.ResponseFormat; f != nil && f.JSONSchema != nil {
+		f.JSONSchema.Schema = v.redactSchema(f.JSONSchema.Schema)
 	}
 	if !v.Empty() {
 		s, err := encode(note)

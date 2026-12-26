@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version: "1.24", cache-dependency-path: services/gateway/go.sum}
+        with: {go-version: "1.25", cache-dependency-path: services/gateway/go.sum}
       - run: go vet ./...
       - run: go test -race ./...
         env: {TEST_REDIS_URL: "redis://localhost:6379/0"}
@@ -23,15 +23,47 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r tests/conformance/requirements.txt
-      - run: pip install pytest && python -m pytest -q tests
-        working-directory: services/agent
       - run: make env mock
       - run: curl -sf http://localhost/readyz | grep '"cache":"semantic","cache_indian":true'
       - run: python -m pytest -q -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py
         env: {BASE_URL: "http://localhost"}
       - run: python -m pytest -q tests/conformance/test_faults.py tests/conformance/test_sharing.py tests/conformance/test_guardrails.py tests/conformance/test_strict.py
         env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090", STRICT: "1"}
-      - run: CONSOLE_PASSWORD=$(grep ^CONSOLE_PASSWORD infra/.env | cut -d= -f2) python -m pytest -q tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py tests/conformance/test_experiments.py tests/conformance/test_mcp.py tests/conformance/test_auth.py
-        env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090"}
+      - run: CONSOLE_PASSWORD=$(grep ^CONSOLE_PASSWORD infra/.env | cut -d= -f2) python -m pytest -q tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py tests/conformance/test_experiments.py tests/conformance/test_mcp.py tests/conformance/test_auth.py tests/conformance/test_edges.py
+        env: {BASE_URL: "http://localhost", MOCK_URL: "http://localhost:18090", STRICT: "1"}
       - if: failure()
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.mock.yml logs --tail 200
+  agent:
+    runs-on: ubuntu-latest
+    services:
+      postgres: {image: "postgres:16-alpine", env: {POSTGRES_PASSWORD: dev}, ports: ["5432:5432"], options: "--health-cmd pg_isready --health-interval 2s --health-retries 15"}
+    defaults: {run: {working-directory: services/agent}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install pytest -r requirements.txt && python -m pytest -q tests
+        env: {PYTHONPATH: ".", TEST_DATABASE_URL: "postgresql://postgres:dev@localhost:5432/postgres"}
+  # The one container Railway runs, through a crash, an outage, a stop and a restore.
+  topology:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -q -t tomato-together services/gateway && docker build -q --target mockllm -t tomato-mockllm services/gateway
+      - run: tests/topology.sh
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.25", check-latest: true, cache-dependency-path: services/gateway/go.sum}
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        working-directory: services/gateway
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q pip-audit && pip-audit -r services/agent/requirements.txt && pip-audit -r services/gateway/models/requirements.txt
+      - name: no provider or platform keys in the history
+        run: |
+          found=$(git log --all -p | grep -E "^\+.*(gsk_[A-Za-z0-9]{20}|sk-or-v1-[a-f0-9]{20}|sk-ant-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{30}|hf_[A-Za-z0-9]{30}|tmt_(live|mcp)_[a-zA-Z0-9]{10,}_[A-Za-z0-9]{26})" | grep -cvE "0{12}_a{32}" || true)
+          echo "$found suspicious lines"; [ "$found" = 0 ]

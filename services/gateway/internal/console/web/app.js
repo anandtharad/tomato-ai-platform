@@ -296,7 +296,9 @@ function drawChart() {
 async function overview() {
   const d = await get("overview?hours=" + state.hours), t = d.totals[0];
   last = d;
-  headline(d); flow(d); wait(t); money(t); drawChart(); teams(d.teams); models(d);
+  headline(d); $("alerts").hidden = !d.alerts?.length;
+  $("alerts").replaceChildren(...(d.alerts || []).map((a) => el("li", {}, el("span", { class: "state " + a.level }, a.text), el("small", {}, " Since " + clock(a.since)))));
+  flow(d); wait(t); money(t); drawChart(); teams(d.teams); models(d);
   bars($("pii"), d.pii, (r) => KINDS[r.kind] || r.kind, "None found in this period.");
   bars($("refusals"), d.refusals, (r) => reason(r.error_type), "Every request was answered.");
   const dropped = (d.health || []).reduce((n, g) => n + g.traces_dropped, 0), q = d.queue, gates = (d.health || []).length;
@@ -335,6 +337,7 @@ async function traces() {
   $("trace-list").replaceChildren(...(out.length ? out : [el("p", { class: "none" }, "Nothing matches. Try Everything, or clear the search.")]));
 }
 
+const pretty = (s) => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } };
 // Placeholders such as [PHONE_1] are marked so it is plain what was hidden.
 function marked(text) {
   return String(text).split(/(\[[A-Z]+_\d+\])/).map((p, i) => (i % 2 ? el("mark", {}, p) : p));
@@ -375,7 +378,7 @@ async function detail(id) {
     head(title ? marked(title) : "Request", `${t.team}, ${clock(t.ts, true)}`, tag(t)),
     el("section", { class: "card" }, el("h2", {}, t.attempts.length ? "What happened" : t.cache_score || t.cache === "shared" ? "Answered from the cache, so no AI provider was called" : "Stopped before any AI provider was called"), t.attempts.length ? waterfall(t) : null),
     el("div", { class: "split" },
-      el("section", {}, el("h2", {}, "The conversation"), el("p", { class: "sub" }, "As the model saw it, with personal data replaced"), t.input ? el("div", { class: "talk" }, messages(t.input), t.output ? el("div", {}, el("span", {}, "Reply"), el("pre", {}, marked(t.output))) : null) : el("p", { class: "none" }, old ? "Prompts and replies are deleted after 3 days." : "The text of this request was not recorded.")),
+      el("section", {}, el("h2", {}, "The conversation"), el("p", { class: "sub" }, "As the model saw it, with personal data replaced"), t.input ? el("div", { class: "talk" }, messages(t.input), t.output ? el("div", {}, el("span", {}, "Reply"), el("pre", {}, marked(t.output))) : null, t.settings ? el("details", {}, el("summary", {}, "Tools and settings sent with it"), el("pre", {}, marked(pretty(t.settings)))) : null) : el("p", { class: "none" }, old ? "Prompts and replies are deleted after 3 days." : "The text of this request was not recorded.")),
       el("section", {}, el("h2", {}, "Details"),
         el("dl", { class: "facts" }, fact("Cost", rupees(t.cost) + (t.usage_estimated ? " (estimated)" : "")), t.saved ? fact("Saved", rupees(t.saved)) : null, fact("Total time", ms(t.latency_ms)), t.ttft_ms ? fact("First words", ms(t.ttft_ms)) : null, fact("Added by us", (t.overhead_us / 1000).toFixed(1) + " ms"),
           fact("Tokens", `${count(t.prompt_tokens)} in, ${count(t.completion_tokens)} out`), fact("Asked for", t.requested_model), fact("Routing", t.policy), t.schema_repaired ? fact("JSON", "Repaired once") : null,

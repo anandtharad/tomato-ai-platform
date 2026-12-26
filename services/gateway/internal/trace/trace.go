@@ -24,6 +24,8 @@ type Attempt struct {
 	Model    string `json:"model"`
 	Outcome  string `json:"outcome"`
 	Ms       int64  `json:"ms"`
+	// Set when the call was paid for, whether or not its reply was used.
+	CostMicroINR int64 `json:"cost_micro_inr,omitempty"`
 }
 
 // Record is one request. Input and Output are redacted before they get here.
@@ -64,9 +66,11 @@ type Record struct {
 	CacheQuestion    string         `json:"cache_question,omitempty"` // the earlier question, when worded differently
 	SavedMicroINR    int64          `json:"saved_micro_inr,omitempty"`
 	Experiment       string         `json:"experiment,omitempty"`
-	Arm              string         `json:"arm,omitempty"` // a (as usual), b (the model on trial) or shadow
+	Arm              string         `json:"arm,omitempty"`      // a (as usual), b (the model on trial) or shadow
+	Settings         string         `json:"settings,omitempty"` // everything else sent to the model, as JSON
 	Input            string         `json:"input,omitempty"`
 	Output           string         `json:"output,omitempty"`
+	Strict           bool           `json:"-"` // names must be hidden in Output too
 }
 
 // HealthPrefix is where each gateway posts its Health every few seconds.
@@ -74,10 +78,12 @@ const HealthPrefix = "health:"
 
 // Health is one gateway's view of its providers.
 type Health struct {
-	Gateway  string        `json:"gateway"`
-	Dropped  int64         `json:"traces_dropped"`
-	Inflight int           `json:"inflight"`
-	Models   []ModelHealth `json:"models"`
+	Gateway   string        `json:"gateway"`
+	Dropped   int64         `json:"traces_dropped"`
+	Inflight  int           `json:"inflight"`
+	Unsettled int64         `json:"unsettled,omitempty"` // requests whose cost is not recorded yet
+	Degraded  []string      `json:"degraded,omitempty"`
+	Models    []ModelHealth `json:"models"`
 }
 
 type ModelHealth struct {
@@ -91,11 +97,12 @@ type Recorder struct {
 	redis   redis.UniversalClient
 	ch      chan *Record
 	done    chan struct{}
+	closing chan struct{}
 	Dropped atomic.Int64
 }
 
 func NewRecorder(r redis.UniversalClient, size int) *Recorder {
-	return &Recorder{redis: r, ch: make(chan *Record, size), done: make(chan struct{})}
+	return &Recorder{redis: r, ch: make(chan *Record, size), done: make(chan struct{}), closing: make(chan struct{})}
 }
 
 // Send never blocks: if the buffer is full the record is dropped and counted.
@@ -108,7 +115,7 @@ func (r *Recorder) Send(rec *Record) {
 }
 
 // Close flushes what is buffered. No Send may follow it.
-func (r *Recorder) Close() { close(r.ch); <-r.done }
+func (r *Recorder) Close() { close(r.closing); close(r.ch); <-r.done }
 
 func (r *Recorder) Run() {
 	defer close(r.done)
@@ -132,7 +139,27 @@ func (r *Recorder) Run() {
 	}
 }
 
+// flush stores a batch, and keeps trying while Redis is away. New records wait in the
+// buffer meanwhile, and are dropped only once it is full. A batch that did arrive may
+// be sent twice; the store keeps one record per request.
 func (r *Recorder) flush(batch []*Record) {
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
+		err := r.push(batch)
+		if err == nil {
+			return
+		}
+		select {
+		case <-r.closing: // one last try was made
+			r.Dropped.Add(int64(len(batch)))
+			slog.Warn("records lost at shutdown", "count", len(batch), "err", err)
+			return
+		case <-time.After(wait):
+			slog.Warn("records not queued yet", "count", len(batch), "err", err)
+		}
+	}
+}
+
+func (r *Recorder) push(batch []*Record) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	pipe := r.redis.Pipeline()
@@ -143,8 +170,6 @@ func (r *Recorder) flush(batch []*Record) {
 		}
 		pipe.XAdd(ctx, &redis.XAddArgs{Stream: Stream, MaxLen: maxLen, Approx: true, Values: []any{"d", b}})
 	}
-	if _, err := pipe.Exec(ctx); err != nil {
-		r.Dropped.Add(int64(len(batch)))
-		slog.Warn("traces dropped", "count", len(batch), "err", err)
-	}
+	_, err := pipe.Exec(ctx)
+	return err
 }

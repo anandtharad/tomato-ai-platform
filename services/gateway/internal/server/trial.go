@@ -98,7 +98,7 @@ func (s *Server) shadow(t *store.Team, req *llm.Request, plan []*provider.Model,
 	copied := *req
 	copied.Stream, copied.StreamOptions, copied.Tomato = false, nil, nil
 	twin := &trace.Record{RequestID: "req_" + cryptorand.Text(), Time: time.Now().UTC(), TeamID: shadowTeam, Team: shadowTeam, KeyID: "", ConversationID: rec.RequestID,
-		Policy: rec.Policy, RequestedModel: m.ID, Tools: len(req.Tools) > 0, Prompt: rec.Prompt, ConfigVersion: rec.ConfigVersion, PII: rec.PII, Input: rec.Input, Experiment: e.Name, Arm: "shadow"}
+		Policy: rec.Policy, RequestedModel: m.ID, Tools: len(req.Tools) > 0, Prompt: rec.Prompt, ConfigVersion: rec.ConfigVersion, PII: rec.PII, Settings: rec.Settings, Input: rec.Input, Strict: rec.Strict, Experiment: e.Name, Arm: "shadow"}
 	s.settles.Add(1)
 	go func() {
 		defer s.settles.Done()
@@ -110,32 +110,31 @@ func (s *Server) shadow(t *store.Team, req *llm.Request, plan []*provider.Model,
 func (s *Server) runShadow(req *llm.Request, m *provider.Model, rec *trace.Record) {
 	ctx, cancel := context.WithTimeout(context.Background(), shadowLimit)
 	defer cancel()
-	in := req.EstimateInput()
-	guess := m.CostMicroINR(llm.Usage{PromptTokens: in, CompletionTokens: defaultExpectedOutput, TotalTokens: in + defaultExpectedOutput}, s.FXInrPerUSD)
-	d, err := s.Limits.Admit(ctx, limits.Ask{TeamID: shadowTeam, KeyID: shadowTeam, RequestID: rec.RequestID, RPM: 100_000, EstMicro: guess, EstTokens: in, BudgetMicro: s.ShadowMicro, TokenBudget: -1, HardStop: true})
+	guess := likely(m, req)
+	ask := limits.Ask{TeamID: shadowTeam, KeyID: shadowTeam, RequestID: rec.RequestID, RPM: 100_000, EstMicro: m.CostMicroINR(guess, s.FXInrPerUSD), EstTokens: guess.TotalTokens, BudgetMicro: s.ShadowMicro, TokenBudget: -1, HardStop: true}
+	d, err := s.Limits.Admit(ctx, ask)
 	if err != nil || d.Verdict != "ok" {
+		s.release(shadowTeam, d, rec.RequestID)
 		return // no money for experiments; real traffic is unaffected
 	}
 	start := time.Now()
 	var waited time.Duration
-	var cost int64
-	out := s.execute(ctx, req, []*provider.Model{m}, nil, rec, &waited, &cost, true)
+	b := s.covering(ctx, ask, &d)
+	out := s.execute(ctx, req, []*provider.Model{m}, nil, rec, &waited, b, true)
 	rec.Provider, rec.Model, rec.LatencyMs = m.Provider.Name, m.ID, time.Since(start).Milliseconds()
 	if c := out.call; c != nil {
 		u, est := usageOf(c, req)
-		cost += m.CostMicroINR(u, s.FXInrPerUSD)
+		paid(rec, b.add(m, u))
 		rec.Status, rec.TTFTMs, rec.UsageEstimated = 200, c.ttft.Milliseconds(), est
 		rec.PromptTokens, rec.CompletionTokens = u.PromptTokens, u.CompletionTokens
-		rec.Output = traceOutput(c, nil)
+		rec.Output = s.recorded(rec, c, nil)
 		c.close()
 	} else {
 		e := finalError(out)
 		rec.Status, rec.ErrorType = e.status, e.code
 	}
-	rec.CostMicroINR = cost
-	if err := s.Limits.Settle(ctx, shadowTeam, d.Period, rec.RequestID, cost, rec.PromptTokens+rec.CompletionTokens); err != nil {
-		slog.Error("shadow spend not recorded", "micro_inr", cost, "err", err)
-	}
+	rec.CostMicroINR = b.owed
+	s.settle(shadowTeam, d, rec.RequestID, b.owed, rec.PromptTokens+rec.CompletionTokens)
 	s.Recorder.Send(rec)
 }
 

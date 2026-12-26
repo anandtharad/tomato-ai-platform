@@ -43,6 +43,7 @@ ALTER TABLE traces ADD COLUMN IF NOT EXISTS cache_question text NOT NULL DEFAULT
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS saved_micro bigint NOT NULL DEFAULT 0;
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS experiment text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS arm text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS settings text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS traces_experiment ON traces (experiment, ts DESC) WHERE experiment <> '';
 
 -- Running totals for the overview; see rollup.go.
@@ -89,6 +90,11 @@ CREATE TABLE IF NOT EXISTS eval_results (
   PRIMARY KEY (run_id, item, version, model)
 );
 
+ALTER TABLE datasets ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1;
+ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1;
+ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS scoring integer NOT NULL DEFAULT 1;  -- see scoringRules in evals.go
+ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS lease uuid;  -- of the worker that holds the run now
+
 -- People who sign in to the dashboard; see auth.go.
 CREATE TABLE IF NOT EXISTS console_users (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -107,4 +113,18 @@ CREATE TABLE IF NOT EXISTS console_sessions (
   id         bytea PRIMARY KEY,  -- a hash, so a copy of this table signs nobody in
   user_id    uuid REFERENCES console_users(id) ON DELETE CASCADE,  -- null for the platform password
   expires_at timestamptz NOT NULL
+);
+
+-- Keys for assistants; see keys.go. They open the MCP server and nothing else.
+CREATE TABLE IF NOT EXISTS assistant_keys (
+  id         text PRIMARY KEY,
+  hash       bytea NOT NULL,
+  name       text NOT NULL,
+  scope      text NOT NULL CHECK (scope IN ('all','numbers')),
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  last_used  timestamptz,
+  revoked_at timestamptz,
+  revoked_by text NOT NULL DEFAULT ''
 );

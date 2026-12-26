@@ -1,10 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"math/rand/v2"
+	"net/http"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +31,7 @@ type call struct {
 	early    []llm.Chunk // read before the response was committed
 	ttft     time.Duration
 	started  time.Time
+	owes     int64   // already on the bill, for a reply that could not be used
 	flight   *flight // others watching this reply, if any may
 }
 
@@ -93,7 +97,7 @@ func (s *Server) ttftLimit(m *provider.Model, r *llm.Request) time.Duration {
 }
 
 // open sends the request and reads until the first chunk worth showing a user.
-func (s *Server) open(ctx context.Context, m *provider.Model, r *llm.Request, report func(route.Result), waited *time.Duration, hurry bool) (*call, *provider.Error) {
+func (s *Server) open(ctx context.Context, m *provider.Model, r *llm.Request, report func(route.Result), waited *time.Duration, hurry bool, b *bill) (*call, *provider.Error) {
 	cctx, cancel := context.WithCancel(ctx)
 	c := &call{model: m, cancel: cancel, silent: new(atomic.Bool), idle: s.IdleTimeout, waited: waited,
 		report: report, agg: llm.NewAggregator(), started: time.Now()}
@@ -116,8 +120,11 @@ func (s *Server) open(ctx context.Context, m *provider.Model, r *llm.Request, re
 	for {
 		chunk, err := c.next()
 		if err != nil {
+			if c.agg.Usage != nil { // it charged for work before it failed
+				c.owes = b.add(m, *c.agg.Usage)
+			}
 			c.close()
-			return nil, asProviderError(err)
+			return c, asProviderError(err)
 		}
 		if !chunk.Meaningful() {
 			// Keep-alives and role-only chunks must not extend the deadline.
@@ -141,27 +148,39 @@ const (
 	precommitLimit = 45 * time.Second
 	badRequestMax  = 2
 	maxRetries     = 2 // every model has already failed once by then
+	maxPause       = 5 * time.Second
 )
 
 // execute walks the plan until a provider answers. Falling back is preferred to
 // retrying; only when every candidate has failed does it back off and go again.
 // With whole set the reply is read to the end here, so it can fall back even
 // after a mid-response failure.
-func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.Model, chaos map[string]bool, rec *trace.Record, waited *time.Duration, wasted *int64, whole bool) outcome {
+func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.Model, chaos map[string]bool, rec *trace.Record, waited *time.Duration, b *bill, whole bool) outcome {
 	deadline := time.Now().Add(precommitLimit)
 	var last *provider.Error
-	var retry, resting []*provider.Model
+	type again struct {
+		m     *provider.Model
+		after time.Duration
+	}
+	var retry []again
+	var resting []*provider.Model
 	badRequests, live := 0, 0
 	hurry := len(plan) > 1 // be impatient while untried models remain, patient on the last round
 
 	try := func(m *provider.Model, done func(route.Result)) (*call, bool) {
 		start := time.Now()
-		c, err := s.open(ctx, m, r, done, waited, hurry)
+		if b.cover != nil && !b.cover(m, r) {
+			done(route.Neutral)
+			last = errNotCovered
+			s.note(rec, m, last.Outcome, start)
+			return nil, false // a cheaper model may still fit
+		}
+		c, err := s.open(ctx, m, r, done, waited, hurry, b)
 		if err == nil && whole {
 			err = s.finish(c, r)
 			if err != nil {
 				u, _ := usageOf(c, r)
-				*wasted += m.CostMicroINR(u, s.FXInrPerUSD)
+				c.owes = b.add(m, u)
 				c.close()
 			}
 		}
@@ -181,13 +200,16 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 			done(route.Neutral)
 		}
 		s.note(rec, m, err.Outcome, start)
+		if c != nil {
+			paid(rec, c.owes)
+		}
 		last = err
 		if err.Status == 400 || err.Status == 413 || err.Status == 422 {
 			// Could be one provider's quirk; two in a row means the request is wrong.
 			badRequests++
 		}
 		if err.Transient {
-			retry = append(retry, m)
+			retry = append(retry, again{m, err.RetryAfter})
 		}
 		return nil, badRequests >= badRequestMax || time.Now().After(deadline)
 	}
@@ -223,9 +245,13 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 		return outcome{err: last}
 	}
 	hurry = false
-	for i, m := range append([]*provider.Model(nil), retry[:min(len(retry), maxRetries)]...) {
+	// Those that asked for a longer rest than anyone would wait are left alone.
+	retry = slices.DeleteFunc(retry, func(a again) bool { return a.after > maxPause })
+	slices.SortStableFunc(retry, func(a, b again) int { return cmp.Compare(a.after, b.after) })
+	for i, a := range append([]again(nil), retry[:min(len(retry), maxRetries)]...) {
+		m := a.m
 		pause := 250 * time.Millisecond << i
-		pause = pause/2 + rand.N(pause/2)
+		pause = max(pause/2, a.after) + rand.N(pause/2)
 		t := time.Now()
 		select {
 		case <-ctx.Done():
@@ -239,6 +265,9 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 	}
 	return outcome{err: last}
 }
+
+// errNotCovered: the call was not made, because the budget could not hold its cost.
+var errNotCovered = &provider.Error{Outcome: "over_budget", Status: http.StatusTooManyRequests, Message: "not enough budget left for this model"}
 
 // finish reads a call to its end.
 func (s *Server) finish(c *call, r *llm.Request) *provider.Error {

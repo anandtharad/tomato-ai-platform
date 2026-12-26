@@ -31,7 +31,7 @@ Each came from a profile or a measurement, not a guess.
 | 609 MB at 2,000 streams | 16 KB read buffer per stream, no memory ceiling | 4 KB buffers, `GOMEMLIMIT` | 609 MB | 498 MB |
 | 79 to 94 ms p95 on one processor | the runtime and the models each started threads for the whole host, and the container was frozen whenever it used up its allowance | read the allowance and start that many; when busy, models get half of it | 79 to 94 ms | 31 ms |
 | Hindi lookups stalled for seconds after 100 streams | requests the gateway had given up on still waited in the model service | a few at a time, and late ones are refused | up to 7.6 s | 50 ms |
-| One Redis for all teams | the platform's daily total sat in every budget script | read once a second instead; each team's keys now live together | one node only | teams can be spread over a Redis Cluster |
+| One Redis for all teams | the platform's daily total sat in every budget script | a script of its own, sent alongside the team's | one node only | teams can be spread over a Redis Cluster |
 
 Sending budget scripts in batches helped less than hoped: 16% less Redis CPU and 8% more throughput in a direct test. Profile-guided compilation made no difference we could measure.
 
@@ -40,7 +40,7 @@ Sending budget scripts in batches helped less than hoped: 16% less Redis CPU and
 - **Same question at the same moment**: requests share one reply as it streams. 40 identical requests over two gateways made at most 2 provider calls.
 - **Same question later**: the semantic cache, at ₹0.
 - **Routing** picks the cheapest model that can serve the request, and fails over without a second full wait.
-- **Budgets** hold an estimate before the call, so a burst cannot overspend a team. The platform's daily cap can be passed by about one second of spending.
+- **Budgets** hold an estimate before the call, so a burst cannot overspend a team. The platform's daily cap works the same way. It is one number for everybody, so with a cap set, one Redis node takes part in every request; without one (`GLOBAL_DAILY_CAP_INR=-1`), none does.
 
 ## What breaks first at 10 times the load
 
@@ -48,6 +48,6 @@ Taking 50 streams as today's load, 10 times is 500 streams: about 400 replies a 
 
 1. **Provider limits.** Groq's free tier allows 100 requests a day per model. Paid tiers have limits too. The breaker and fallback spread the load; only more quota removes the limit.
 2. **Gateway CPU**, at about 600 replies a second per core. Add gateways.
-3. **Redis**, whose single thread spends 121 µs on a request (budgets and traces), so about 8,000 requests a second. Split teams over a cluster; nothing in the scripts crosses teams any more.
+3. **Redis**, whose single thread spends 121 µs on a request (budgets and traces), so about 8,000 requests a second. Split teams over a cluster; nothing crosses teams but the platform's daily cap, which then needs either a node of its own or a share for each gateway.
 4. **Trace storage.** Postgres kept up with 1,487 traces a second, the most we could send. The table is the problem: at that rate it grows by 128 million rows a day. The totals do not depend on it, so the next step is to keep every failure and a sample of the rest, and to split the table by day so old days are dropped rather than deleted. Not built.
 5. **The overview**, once thousands of teams are active each minute, because it reads a row per team.

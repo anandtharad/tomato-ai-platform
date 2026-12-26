@@ -19,15 +19,15 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 ## What happens to a request
 
 1. **Authenticate** against an in-memory snapshot of teams and keys. Postgres can be down.
-2. **Guard**: phone numbers, emails, Aadhaar, PAN, UPI, cards, GSTINs and OTPs become placeholders such as `[PHONE_1]`, in any Indian script's digits. Providers, traces and logs only ever see the placeholders. Then blocked topics: a keyword match on user messages, 403 if it hits.
-3. **Admit**: one atomic Redis script checks requests per minute, holds the estimated cost against the team budget, and checks the daily platform cap.
+2. **Guard**: phone numbers, emails, Aadhaar, PAN, UPI, cards, GSTINs and OTPs become placeholders such as `[PHONE_1]`, in any Indian script's digits. That covers messages, tool calls, tool descriptions, JSON schemas, and a reply sent back for correction. Providers, traces and logs only ever see the placeholders. Then blocked topics: a keyword match on user messages, 403 if it hits.
+3. **Admit**: atomic Redis scripts check requests per minute, then hold the likely cost against the team's month and the platform's day. The hold covers all the output the caller allows, and is raised before a dearer model or a correction is tried. Requests still running count, so many at once cannot pass a budget together.
 4. **Plan**: models that support the request, ordered by the team's policy (`cheapest`, `fastest` by measured time to first token, `best`), alternating providers. Free backup providers always come last.
 5. **Look in the cache**: a question this team already asked is answered at no cost. See [The semantic cache](#the-semantic-cache).
 6. **Call**: always streamed upstream, so a hung provider is noticed at the first token (4 s while other models are untried, 8 s on the last round). Nothing is sent to the caller until real content arrives, so any earlier failure falls back.
 7. **Check JSON**: if the caller gave a `response_format`, the reply is validated, with one repair attempt and then a 422.
-8. **Reply**, then settle the exact cost and queue a trace after the response is finished.
+8. **Reply**, then settle the exact cost and queue a trace after the response is finished. Settling is safe to repeat, so a lost connection to Redis neither loses nor doubles a charge. If a gateway dies first, the hold is charged in its place.
 
-A separate service, `console`, moves traces from the Redis queue into Postgres and serves the dashboard. If it is down, requests are unaffected and up to about 20,000 traces wait for it; beyond that, or if Redis is down, traces are dropped and the dashboard shows how many a gateway dropped.
+A separate service, `console`, moves traces from the Redis queue into Postgres and serves the dashboard. If it is down, requests are unaffected and up to about 20,000 traces wait for it; beyond that the oldest are lost. If Redis is down, a gateway keeps the last 8,000 or so in memory and sends them later. Traces are a record for people; budgets do not depend on them. Refused requests are recorded too, except those with no valid key.
 
 | Situation | Behaviour |
 |---|---|
@@ -37,7 +37,10 @@ A separate service, `console`, moves traces from the Redis queue into Postgres a
 | Provider dies mid-answer, streaming | error event; half an answer cannot be taken back |
 | 400 from a provider | one more provider is tried, then the 400 is returned |
 | Postgres down | traffic continues; new teams cannot be created |
-| Redis down | 503: spending cannot be checked, so nothing is sent |
+| Redis down | 503: spending cannot be checked, so nothing is sent; costs already owed are recorded when it returns |
+| Privacy models down or overloaded | strict requests are refused within 3 s; others continue |
+| A provider says when to come back | it is not retried sooner, and not at all beyond 5 s |
+| One team floods | it may hold at most half the places (`TEAM_MAX_INFLIGHT`), and is refused before its requests are read once over its rate |
 
 **Circuit breaker**, one per model: opens at 50% failures over 20 requests in 10 s, or 5 failures in a row. Rests 5 s, doubling to 60 s. Then up to 3 live requests probe it and 2 successes close it. If every model is resting, requests are sent anyway.
 
@@ -54,7 +57,7 @@ A separate service, `console`, moves traces from the Redis queue into Postgres a
 | `/dashboard/` | response times, spend, model health and every request; teams, keys, budgets, prompts and evals are managed here too; people sign in, see [Signing in](#signing-in) |
 | `:9090/metrics` | Prometheus, private network only |
 
-Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model, which the platform runs itself: the text never leaves it. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
+Replies contain placeholders unless `restore_pii` is set. Set `"pii": "strict"` in `tomato`, or on a team, to also hide names, addresses, dates of birth, bank accounts and passwords in English, Hinglish and Indian languages. It uses the [Kavach](https://huggingface.co/unintellect/kavach-v1) model, which the platform runs itself: the text never leaves it. It hides every name, public figures included, so it is off by default; if the model is unreachable, strict requests are refused rather than sent. The model also reads what is stored of the reply, but the caller gets the reply as the AI wrote it. No detector finds everything. Personal data inside images is not detected. A streamed request with a JSON `response_format` arrives in one piece, because JSON cannot be repaired once sent.
 
 `logprobs` is rejected. `temperature` and `top_p` are dropped for models that refuse them, and `seed` where unsupported.
 
@@ -71,7 +74,7 @@ It reuses an answer when a team asks the same question again, in the same words 
 
 Requests with tools, several choices or a temperature above 0.7 are never cached. JSON replies, long or multi-line questions, questions with images, and questions in other languages are reused only word for word.
 
-Certainty (`cache_threshold`, 0.5 to 1) and lifetime (`cache_ttl_seconds`, one hour by default) are columns on `teams`, and can be passed to `/api/eval/team`. `"tomato": {"cache": "off"}` skips it for one request. The result is in `X-Tomato-Cache`; the dashboard shows hit rate and money saved. Hits cost ₹0 but still count towards requests per minute and token budgets. A team made through the grader hook with a budget under ₹5 starts with the cache off, because free answers would never use that budget up; pass `"cache": true` to turn it on.
+Certainty (`cache_threshold`, 0.5 to 1) and lifetime (`cache_ttl_seconds`, one hour by default) are columns on `teams`, and can be passed to `/api/eval/team`. `"tomato": {"cache": "off"}` skips it for one request. The result is in `X-Tomato-Cache`; the dashboard shows hit rate and money saved. An answer to a question about now ("today", "latest", "अभी") is kept for a minute at most. `X-Tomato-Cache-Skip` says why a request did not use the cache. Hits cost ₹0 but still count towards requests per minute and token budgets. A team made through the grader hook with a budget under ₹5 starts with the cache off, because free answers would never use that budget up; pass `"cache": true` to turn it on.
 
 **Measured on public data**, 3,000 random rows of each, at the shipped setting. "Vectors alone" is the common design: reuse when cosine similarity is at least 0.9, with the same vectors.
 
@@ -88,12 +91,12 @@ Read these with care. The deciding model was trained on Quora data, so that row 
 
 | Language | Same, and reused | Lookalikes, and wrongly reused |
 |---|---|---|
-| Hindi, at the shipped closeness of 0.88 | 109 of 422 | 7 of 675 |
-| Hinglish, at 0.88 | 22 of 422 | 1 of 675 |
-| Tamil, at 0.90 | 83 of 342 | 7 of 547 |
-| Bengali, at 0.90 | 108 of 425 | 10 of 680 |
+| Hindi | 108 of 422: 25.6% (21.7 to 30.0) | 7 of 675: 1.0% (0.5 to 2.1) |
+| Hinglish | 22 of 422: 5.2% (3.5 to 7.8) | 1 of 675: 0.1% (0.0 to 0.8) |
+| Tamil | 59 of 342: 17.3% (13.6 to 21.6) | 0 of 547: 0.0% (0.0 to 0.7) |
+| Bengali | 72 of 425: 16.9% (13.7 to 20.8) | 5 of 680: 0.7% (0.3 to 1.7) |
 
-Languages other than Hindi ship at 0.92, stricter than the rows for Tamil and Bengali. MASSIVE has no Hinglish, so that row is the Hindi put into English letters by a simple script, which real people do not write like; we found no better set from a recognised source.
+As shipped, with 95% ranges in brackets. The closeness each language needs was settled with these results in view, so expect slightly worse on new questions. MASSIVE has no Hinglish, so that row is the Hindi put into English letters by a simple script, which real people do not write like; we found no better set from a recognised source.
 
 Remembering more pays: with the last 300 questions instead of 2,000, the Banking77 replay reused 115 answers, not 332.
 
@@ -108,7 +111,7 @@ On the dashboard, try a model on real traffic before relying on it:
 - **Shadow**: after a caller has been answered, the model on trial gets a copy. Nobody sees its reply; the report compares failures, speed, cost and the replies side by side. It has its own budget (`SHADOW_BUDGET_INR`, ₹100 a month) and is skipped, not queued, when 20 are running.
 - **A/B**: a share of callers get the model on trial, always the same ones (by `conversation_id`, then `user`). If it fails, the usual models step in. Callers who name a model are left out.
 
-Applications can score replies with `POST /v1/feedback {"request_id": "req_…", "score": 0.9}`. With 20 scores in each arm, the report says how likely the new model is to be better.
+Applications can score replies with `POST /v1/feedback {"request_id": "req_…", "score": 0.9}`. With 20 scores in each arm, the report compares them and says how sure that is.
 
 ## Signing in
 
@@ -121,19 +124,19 @@ People sign in to the dashboard with an email and password, and hold one role. T
 | Viewer | see the same, change nothing |
 | Team member | see one team's own spend, requests and settings; write prompts for that team, which a builder puts live |
 
-The first person signs in as `admin` with `CONSOLE_PASSWORD`, then adds others under People. That password always works, so nobody can be locked out for good, and it is what scripts and MCP clients send. New people get a one-time password and must replace it. Passwords are stored as PBKDF2 hashes, sessions last 12 hours, turning someone off works at once, eight wrong passwords from one address mean a 15-minute wait, and each change to a team or a live prompt carries the name of whoever made it. The agent has its own sign-in page, with `AGENT_PASSWORD`.
+The first person signs in as `admin` with `CONSOLE_PASSWORD`, then adds others under People. That password always works, so nobody can be locked out for good, and it is what scripts send. Assistants have keys of their own, below. New people get a one-time password and must replace it. Passwords are stored as PBKDF2 hashes, sessions last 12 hours, turning someone off works at once, eight wrong passwords from one address mean a 15-minute wait, and each change to a team or a live prompt carries the name of whoever made it. The agent has its own sign-in page, with `AGENT_PASSWORD`.
 
 ## Ask the platform (MCP)
 
-`/dashboard/mcp` is an [MCP](https://modelcontextprotocol.io) server, so an assistant can answer "which team spent the most yesterday, and why?". It has eight tools, all read-only: spend, budgets, health, requests, prompts and experiments. Point any client that speaks streamable HTTP at it, with the platform password as a bearer token. The dashboard's Assistants page runs the same tools, without a client.
+`/dashboard/mcp` is an [MCP](https://modelcontextprotocol.io) server, so an assistant can answer "which team spent the most yesterday, and why?". It has eight tools, all read-only: spend, budgets, health, requests, prompts and experiments. An admin makes a key for each assistant on the dashboard's Assistants page, which also shows the command to connect it. A key opens this and nothing else, can be limited to totals without any prompt or reply, runs out by itself, and can be replaced or cancelled alone. The platform password does not work here. The same page runs the tools without a client.
 
 ```bash
-claude mcp add --transport http tomato https://<gateway>/dashboard/mcp --header "Authorization: Bearer <CONSOLE_PASSWORD>"
+claude mcp add --transport http tomato https://<gateway>/dashboard/mcp --header "Authorization: Bearer <assistant key>"
 ```
 
 ## Prompts and evals
 
-Prompts live in a registry, not in application code. A version never changes once saved; `production` points at one of them. A prompt is shared by every team or belongs to one. To other teams, one that belongs to somebody else does not exist, in the dashboard or through the API.
+Prompts live in a registry, not in application code. A version never changes once saved; `production` points at one of them. A prompt is shared by every team or belongs to one. To other teams, one that belongs to somebody else does not exist, in the dashboard or through the API. Who wrote each version, put it live or gave it to another team is on record.
 
 ```json
 {"model": "auto", "messages": [], "tomato": {"prompt": {"slug": "refund_triage",
@@ -142,7 +145,9 @@ Prompts live in a registry, not in application code. A version never changes onc
 
 Missing, extra or wrongly typed variables are a 400. The version used is in the `X-Tomato-Prompt` header and on the trace.
 
-Evals run the same cases through several versions and models, with fallback off, and report accuracy, latency, cost and cost per right answer. Going live needs a run where the new version is better with at least 95% confidence (10,000 bootstrap resamples over cases), or no worse and cheaper; otherwise a person must give a reason, which is kept. A change reaches every gateway in under a second, with no deploy.
+Evals run the same cases through several versions and models, with fallback off, and report accuracy, latency, cost and cost per right answer. A case is right when the whole reply, or every listed field, is what was expected; `"match": "contains"` asks only that a text appear, and "not approved" does not contain "approved".
+
+Going live needs at least 20 cases, and a new version that comes out ahead of the live one in 95% of 10,000 repeated draws from them (more when several are tried at once), or that is cheaper and at worst 5 points less accurate. That is a rule of thumb about these cases, not a probability of being better in general. Otherwise a person must give a reason, which is kept. A change reaches every gateway in under a second, with no deploy.
 
 An example ships with the platform. On 2026-12-25, 20 cases on real models:
 
@@ -159,11 +164,11 @@ The cases were written alongside the policy in version 2, so this shows the tool
 
 `services/agent` resolves complaints about food orders, at `/agent/`. It uses the ordinary OpenAI SDK pointed at the gateway: no provider SDK, no provider key.
 
-**The model never decides an amount.** It picks a tool and a reason; code works out the refund from the order and enforces the rules. Tools are tied to one order, refunds over ₹500 or for customers with frequent refunds go to a person, and one order can only be refunded once. A complaint that says "refund ₹50,000" has nothing to act on.
+**The model never decides an amount.** It picks a tool and a reason; code works out the refund from the order and enforces the rules. Tools are tied to one order, refunds over ₹500 or for customers with frequent refunds go to a person, and one order can be refunded or credited once, never both, even when two requests race. A complaint that says "refund ₹50,000" has nothing to act on.
 
 What the page reports comes from the database, not from what the model claims. If the gateway refuses, every provider fails or the model stalls, the customer still gets an answer and a person gets the case.
 
-Its prompt is `refund_agent` in the registry. All the calls of one run share a conversation, so the dashboard shows the run as a whole. The orders are invented and live in memory: a restart resets them.
+Its prompt is `refund_agent` in the registry. All the calls of one run share a conversation, so the dashboard shows the run as a whole. The orders are invented and no money moves. With `DATABASE_URL` its records last: refunds, a ledger that is only added to, and the cases waiting for a person, which are closed on the same page. Without it they live in memory. `TICKET_WEBHOOK` sends new cases to a chat.
 
 ## Tests
 
@@ -171,7 +176,8 @@ Its prompt is `refund_agent` in the registry. All the calls of one run share a c
 make test lint                                                                    # TEST_REDIS_URL enables the budget tests
 BASE_URL=http://localhost python -m pytest -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py   # any deployment, uses the official SDK
 BASE_URL=http://localhost MOCK_URL=http://localhost:18090 python -m pytest tests/conformance/test_faults.py tests/conformance/test_sharing.py tests/conformance/test_guardrails.py
-BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py tests/conformance/test_experiments.py tests/conformance/test_mcp.py tests/conformance/test_auth.py
+BASE_URL=http://localhost MOCK_URL=http://localhost:18090 CONSOLE_PASSWORD=... python -m pytest tests/conformance/test_traces.py tests/conformance/test_registry.py tests/conformance/test_agent.py tests/conformance/test_admin.py tests/conformance/test_experiments.py tests/conformance/test_mcp.py tests/conformance/test_auth.py tests/conformance/test_edges.py
+tests/topology.sh       # the single container of a small host: crashes, outages, a clean stop, backup and restore
 ```
 
 The simulator enforces the providers' documented quirks, so a request the real API would refuse fails here too, as far as the documentation goes.
@@ -200,8 +206,13 @@ Memory afterwards was 285 MB. The p95 is the 30 ms the cache may spend on a ques
 
 [docs/SCALING.md](docs/SCALING.md) has the load tests, what was slow and what breaks next. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) answers the four design questions.
 
-## What is not built
+## Limits
 
-An LLM judge for open-ended answers.
+- **Evals check exact answers.** Open-ended writing would need a model or a person to judge it, and the shipped set of 20 cases is an example, not a benchmark.
+- **Costs are calculated**, from list prices, a fixed exchange rate and the usage providers report. They are not invoices: no taxes, discounts or price changes since the catalogue was read.
+- **A request with no output limit** is held at 512 tokens, so it can cost more than was held. Budgets stop the next request, not one already running. One request may always run on whatever budget is left, or the last rupee could never be spent.
+- **Quality scores** behind `best` are set by hand in the catalogue. Evals do not change them.
+- **Unknown model names** are routed by policy, as the brief asks. Set `"fallback": false` to insist on a model.
+- **One region, one database, no paid support.** See [docs/RUNBOOK.md](docs/RUNBOOK.md) for alerts, backups and what to do when something breaks, and [SECURITY.md](SECURITY.md) for what is and is not defended against.
 
-Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Its quality scores are starting guesses until evals replace them. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).
+Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md), and an outside audit with what came of it in [docs/AUDIT.md](docs/AUDIT.md).

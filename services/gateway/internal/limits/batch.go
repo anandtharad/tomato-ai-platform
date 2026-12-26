@@ -47,7 +47,7 @@ func (l *Limiter) run(ctx context.Context, s *redis.Script, keys []string, args 
 	case r := <-j.done:
 		return r.val, r.err
 	case <-ctx.Done():
-		return nil, ctx.Err() // a hold made anyway is released when it expires
+		return nil, ctx.Err() // it may have run; the caller tries again or releases the hold
 	}
 }
 

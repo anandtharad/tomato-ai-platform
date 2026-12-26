@@ -66,6 +66,8 @@ var (
 	reference = regexp.MustCompile(`(?i)\b(?:order|booking|txn|transaction|invoice|tracking|awb|utr|ticket|ref|reference)\s*(?:id|no|num|number)?\s*(?:is|[.:#=-])*\s*$`)
 	aadhaar   = regexp.MustCompile(`(?i)(?:aadh?aa?r|uidai|आधार)[^\d]{0,30}$`)
 	uuidHead  = regexp.MustCompile(`(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}$`)
+	grouped   = regexp.MustCompile(`^\d{4}[ \-]\d{4}[ \-]\d{4}[ \-]\d{4}$`)
+	cardWord  = regexp.MustCompile(`(?i)\b(?:credit|debit|card|visa|mastercard|rupay|amex)\b[^\d]{0,24}$`)
 	phoneWord = regexp.MustCompile(`(?i)(?:mob|mobile|ph|phone|tel|call|contact|whatsapp|no|num|number)$`)
 )
 
@@ -132,7 +134,9 @@ var rules = []rule{
 	{kind: "GSTIN", re: regexp.MustCompile(`(?i)\d{2}[a-z]{5}\d{4}[a-z][a-z\d]z[a-z\d]`), ok: word},
 	{kind: "PAN", re: regexp.MustCompile(`(?i)[a-z]{5}[ \-]?\d{4}[ \-]?[a-z]`), ok: word},
 	{kind: "CARD", re: regexp.MustCompile(`\d{4}[ \-]?\d{4}[ \-]?\d{4}[ \-]?\d{4}|3[47]\d{2}[ \-]?\d{6}[ \-]?\d{5}|[3-6]\d{12,18}`), ok: func(t []byte, s, e int) bool {
-		return alone(t, s, e) && luhn(onlyDigits(t[s:e]))
+		// A mistyped card is still private. The check digit only settles cases that
+		// neither the usual grouping nor a word nearby makes clear.
+		return alone(t, s, e) && (luhn(onlyDigits(t[s:e])) || grouped.Match(t[s:e]) || cardWord.Match(before(t, s, 40)))
 	}},
 	{kind: "PHONE", re: regexp.MustCompile(`\+\d{1,3}(?:[ .\-]?\(?\d{2,5}\)?){2,5}`), ok: func(t []byte, s, e int) bool {
 		n := len(onlyDigits(t[s:e]))

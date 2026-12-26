@@ -11,22 +11,59 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"tomato/gateway/internal/store"
 )
 
-// Item is one test case. Expected is an object, compared field by field with
-// the reply's JSON, or a string that the reply must contain.
+// Item is one test case. Expected is a text or an object, and Match says how the
+// reply is compared with it:
+//
+//	(empty)   a text must be the whole reply, whatever its case, spacing and final
+//	          full stop; an object's fields must all be right, and others are allowed
+//	contains  the reply must hold the text as whole words, not denied: "not
+//	          approved" does not contain "approved"
+//	only      as the first, but an object may have no other fields
 type Item struct {
 	Variables map[string]any `json:"variables"`
 	Expected  any            `json:"expected"`
+	Match     string         `json:"match,omitempty"`
+}
+
+// scoringRules changes when the rules above do, so that results marked by different
+// rules are never compared.
+const scoringRules = 2
+
+func (it Item) check() string {
+	switch want := it.Expected.(type) {
+	case string:
+		if strings.TrimSpace(want) == "" {
+			return "expects an empty answer, which every reply would match"
+		}
+		if it.Match != "" && it.Match != "contains" {
+			return "has an unknown match; for a text it is empty or contains"
+		}
+	case map[string]any:
+		if len(want) == 0 {
+			return "expects no fields, which every reply would match"
+		}
+		if it.Match != "" && it.Match != "only" {
+			return "has an unknown match; for an object it is empty or only"
+		}
+	default:
+		return "needs an expected answer that is a text or an object"
+	}
+	return ""
 }
 
 type run struct {
@@ -35,6 +72,13 @@ type run struct {
 	Versions []int
 	Models   []string
 	Items    []Item
+	Lease    string
+}
+
+// spot names one answer.
+type spot struct {
+	item, version int
+	model         string
 }
 
 type result struct {
@@ -53,6 +97,7 @@ type result struct {
 const (
 	evalBudget = 100 * 1e6 // ₹100 a month
 	stale      = "2 minutes"
+	holdOn     = 90 * time.Second // less than stale
 )
 
 // RunEvals works through queued runs until ctx ends. Every answer is saved as
@@ -76,9 +121,9 @@ func (c *Console) RunEvals(ctx context.Context) {
 
 func (c *Console) claim(ctx context.Context) (*run, error) {
 	r := &run{}
-	err := c.Pool.QueryRow(ctx, `UPDATE eval_runs SET status = 'running', heartbeat = now() WHERE id = (
+	err := c.Pool.QueryRow(ctx, `UPDATE eval_runs SET status = 'running', heartbeat = now(), lease = gen_random_uuid() WHERE id = (
 		SELECT id FROM eval_runs WHERE status = 'queued' OR (status = 'running' AND heartbeat < now() - interval '`+stale+`')
-		ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id::text, slug, versions, models, items`).Scan(&r.ID, &r.Slug, &r.Versions, &r.Models, &r.Items)
+		ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id::text, slug, versions, models, items, lease::text`).Scan(&r.ID, &r.Slug, &r.Versions, &r.Models, &r.Items, &r.Lease)
 	return r, err
 }
 
@@ -96,19 +141,19 @@ func (c *Console) execute(ctx context.Context, r *run) {
 	} else {
 		sum = summarise(r, results)
 	}
-	if _, err := c.Pool.Exec(ctx, "UPDATE eval_runs SET status = $2, error = $3, summary = $4, finished_at = now() WHERE id = $1 AND status = 'running'", r.ID, status, msg, sum); err != nil {
+	if _, err := c.Pool.Exec(ctx, "UPDATE eval_runs SET status = $2, error = $3, summary = $4, finished_at = now() WHERE id = $1 AND status = 'running' AND lease = $5::uuid", r.ID, status, msg, sum, r.Lease); err != nil {
 		slog.Error("eval run not finalised", "run", r.ID, "err", err)
 	}
 }
 
 func (c *Console) answerAll(ctx context.Context, r *run) error {
-	have := map[string]bool{}
+	have := map[spot]bool{}
 	old, err := c.results(ctx, r.ID)
 	if err != nil {
 		return err
 	}
 	for _, x := range old {
-		have[fmt.Sprint(x.Item, x.Version, x.Model)] = true
+		have[spot{x.Item, x.Version, x.Model}] = true
 	}
 	keyID, token, err := c.Store.IssueKey(ctx, store.EvalTeam, evalBudget, 600)
 	if err != nil {
@@ -122,15 +167,21 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	go func() { // keeps the claim, and notices a cancelled run
+	go func() { // keeps the claim, and notices a cancelled run or a lost claim
+		kept := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(5 * time.Second):
-				tag, err := c.Pool.Exec(ctx, "UPDATE eval_runs SET heartbeat = now() WHERE id = $1 AND status = 'running'", r.ID)
-				if err == nil && tag.RowsAffected() == 0 {
+				tag, err := c.Pool.Exec(ctx, "UPDATE eval_runs SET heartbeat = now() WHERE id = $1 AND status = 'running' AND lease = $2::uuid", r.ID, r.Lease)
+				switch {
+				case err == nil && tag.RowsAffected() == 0:
 					cancel(errors.New("cancelled"))
+				case err == nil:
+					kept = time.Now()
+				case time.Since(kept) > holdOn: // another worker may take it over soon
+					cancel(errors.New("the database was away for too long"))
 				}
 			}
 		}
@@ -147,7 +198,7 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 					if ctx.Err() != nil {
 						return
 					}
-					if have[fmt.Sprint(i, v, model)] {
+					if have[spot{i, v, model}] {
 						continue
 					}
 					x := c.answer(ctx, token, r.Slug, v, model, item)
@@ -155,7 +206,7 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 						return
 					}
 					x.Item, x.Version, x.Model = i, v, model
-					if err := c.save(ctx, r.ID, x); err != nil {
+					if err := c.save(ctx, r, x); err != nil {
 						cancel(err)
 						return
 					}
@@ -188,7 +239,7 @@ func (c *Console) answer(ctx context.Context, token, slug string, version int, m
 		}
 	}
 	if out.Error == "" {
-		out.Score, out.Correct = score(item.Expected, out.Output)
+		out.Score, out.Correct = score(item, out.Output)
 	}
 	return out
 }
@@ -246,12 +297,16 @@ func (c *Console) ask(ctx context.Context, token string, body []byte) (out resul
 	return out, 0
 }
 
-// score compares a reply with what was expected: the share of fields that
-// match, and whether all of them do.
-func score(want any, got string) (float64, bool) {
-	fields, ok := want.(map[string]any)
+// score is the share of what was expected that the reply got right, and whether it
+// got all of it.
+func score(it Item, got string) (float64, bool) {
+	fields, ok := it.Expected.(map[string]any)
 	if !ok {
-		hit := strings.Contains(strings.ToLower(got), strings.ToLower(strings.TrimSpace(fmt.Sprint(want))))
+		want, _ := it.Expected.(string)
+		hit := plain(got) == plain(want)
+		if it.Match == "contains" {
+			hit = affirms(plain(got), plain(want))
+		}
 		if hit {
 			return 1, true
 		}
@@ -263,24 +318,57 @@ func score(want any, got string) (float64, bool) {
 	}
 	n := 0
 	for k, w := range fields {
-		h, there := have[k]
-		if !there {
-			continue
-		}
-		a, okA := w.(float64)
-		b, okB := h.(float64)
-		if (okA && okB && math.Abs(a-b) < 1e-9) || strings.EqualFold(strings.TrimSpace(fmt.Sprint(w)), strings.TrimSpace(fmt.Sprint(h))) {
+		if h, there := have[k]; there && equal(w, h) {
 			n++
 		}
 	}
-	return float64(n) / float64(len(fields)), n == len(fields)
+	return float64(n) / float64(len(fields)), n == len(fields) && (it.Match != "only" || len(have) == len(fields))
 }
 
-func (c *Console) save(ctx context.Context, id string, x result) error {
+// plain ignores case, spacing and the full stop at the end.
+func plain(s string) string {
+	return strings.TrimRight(strings.Join(strings.Fields(strings.ToLower(s)), " "), ".!।")
+}
+
+// equal compares values of one type: 1 and "1" differ, "Refund" and "refund " do not.
+func equal(want, have any) bool {
+	switch w := want.(type) {
+	case string:
+		h, ok := have.(string)
+		return ok && strings.EqualFold(strings.TrimSpace(w), strings.TrimSpace(h))
+	case float64:
+		h, ok := have.(float64)
+		return ok && math.Abs(w-h) < 1e-9
+	}
+	return reflect.DeepEqual(want, have)
+}
+
+var denial = regexp.MustCompile(`(?:\b(?:not|no|never|without|cannot|isn't|wasn't|don't|doesn't|can't|won't)|नहीं|मत)(?: [^ ]+){0,2} $`)
+
+// affirms reports whether text says want somewhere without denying it just before.
+func affirms(text, want string) bool {
+	for at := 0; ; {
+		i := strings.Index(text[at:], want)
+		if i < 0 {
+			return false
+		}
+		a, b := at+i, at+i+len(want)
+		before, _ := utf8.DecodeLastRuneInString(text[:a])
+		after, _ := utf8.DecodeRuneInString(text[b:])
+		inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) }
+		if (a == 0 || !inWord(before)) && (b == len(text) || !inWord(after)) && !denial.MatchString(text[:a]) {
+			return true
+		}
+		at = b
+	}
+}
+
+// save keeps an answer, if this worker still holds the run.
+func (c *Console) save(ctx context.Context, r *run, x result) error {
 	clean := func(s string) string { return strings.ReplaceAll(s, "\x00", "") }
 	_, err := c.Pool.Exec(ctx, `INSERT INTO eval_results (run_id, item, version, model, correct, score, output, error, latency_ms, cost_micro, request_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
-		id, x.Item, x.Version, x.Model, x.Correct, x.Score, clean(x.Output), clean(x.Error), x.LatencyMs, x.CostMicro, x.RequestID)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 WHERE EXISTS (SELECT 1 FROM eval_runs WHERE id = $1 AND lease = $12::uuid) ON CONFLICT DO NOTHING`,
+		r.ID, x.Item, x.Version, x.Model, x.Correct, x.Score, clean(x.Output), clean(x.Error), x.LatencyMs, x.CostMicro, x.RequestID, r.Lease)
 	return err
 }
 
@@ -338,7 +426,7 @@ func percentile(sorted []int, p float64) int {
 
 func summarise(r *run, all []result) *Summary {
 	s := &Summary{}
-	at := map[string]result{}
+	at := map[spot]result{}
 	for _, v := range r.Versions {
 		for _, m := range r.Models {
 			c := Cell{Version: v, Model: m}
@@ -349,7 +437,7 @@ func summarise(r *run, all []result) *Summary {
 				if x.Version != v || x.Model != m {
 					continue
 				}
-				at[fmt.Sprint(x.Item, v, m)] = x
+				at[spot{x.Item, v, m}] = x
 				if x.Error != "" {
 					c.Errors++
 					continue
@@ -384,7 +472,7 @@ func summarise(r *run, all []result) *Summary {
 
 // compare resamples whole items, because the same item on two models is not
 // two independent observations.
-func compare(r *run, at map[string]result, base, v int) Compare {
+func compare(r *run, at map[spot]result, base, v int) Compare {
 	c := Compare{Version: v, Against: base}
 	var diffs, counts []float64
 	var costA, costB int64
@@ -392,8 +480,8 @@ func compare(r *run, at map[string]result, base, v int) Compare {
 	for i := range r.Items {
 		d, n := 0.0, 0.0
 		for _, m := range r.Models {
-			a, okA := at[fmt.Sprint(i, base, m)]
-			b, okB := at[fmt.Sprint(i, v, m)]
+			a, okA := at[spot{i, base, m}]
+			b, okB := at[spot{i, v, m}]
 			if !okA || !okB || a.Error != "" || b.Error != "" {
 				missing++
 				continue
@@ -446,24 +534,29 @@ func compare(r *run, at map[string]result, base, v int) Compare {
 }
 
 const (
-	minItems   = 10
-	minPBetter = 0.95
-	maxErrors  = 0.1
+	minItems  = 20
+	maxErrors = 0.1
+	doubt     = 0.05 // how often a version that is no better may seem to be, over a whole run
+	margin    = 0.05 // the most accuracy a cheaper version may be risking
 )
 
-// gate says why a version should not be promoted on this evidence, or "".
-func gate(c Compare) string {
+// gate says why a version should not be promoted on this evidence, or "". Trying
+// several versions gives luck several chances, so each then has to win more clearly.
+func gate(c Compare, tried int) string {
+	need := 1 - doubt/float64(max(1, tried))
 	switch {
 	case c.Items < minItems:
 		return fmt.Sprintf("The run compared only %d items; at least %d are needed.", c.Items, minItems)
 	case c.Errors > maxErrors:
 		return fmt.Sprintf("%.0f%% of the comparisons got no answer from the provider, so the result is unreliable.", c.Errors*100)
-	case c.PBetter >= minPBetter:
+	case c.PBetter >= need:
 		return ""
-	case c.Better >= c.Worse && c.CostDiff < 0:
-		return "" // no worse, and cheaper
+	case c.CostDiff < 0 && c.Low >= -margin:
+		return "" // cheaper, and at worst a little less accurate
 	case c.Better < c.Worse:
 		return fmt.Sprintf("Version %d did worse than version %d: it fixed %d answers and broke %d.", c.Version, c.Against, c.Better, c.Worse)
+	case c.CostDiff < 0:
+		return fmt.Sprintf("Version %d is cheaper, but could be up to %.0f points less accurate; at most %.0f is accepted. More test cases would settle it.", c.Version, -c.Low*100, margin*100)
 	}
-	return fmt.Sprintf("The evidence is too weak: the chance that version %d is really better is %.0f%%, and %.0f%% is required.", c.Version, c.PBetter*100, minPBetter*100)
+	return fmt.Sprintf("The evidence is too weak: version %d came out ahead in %.1f%% of repeated draws from these cases, and %.1f%% is required.", c.Version, c.PBetter*100, need*100)
 }

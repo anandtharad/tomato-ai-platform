@@ -16,11 +16,12 @@ def fallback_message(done):
         return f"We have refunded ₹{done['refund_inr']} for this order. It should reach you in 3 to 5 working days."
     if done["credit_inr"]:
         return f"We are sorry about this order. We have added ₹{done['credit_inr']} of credit to your account."
-    return "We are sorry about this order. A member of our team will look into it and reply within 2 hours."
+    return "We are sorry about this order. A member of our team will look into it and get back to you."
 
 
 def resolve(client, shop, order_id, complaint, fail_providers=()):
     """Yields events for the page and ends with one 'done' event."""
+    shop.freshen(order_id)
     tools, run = Tools(shop, order_id), "refund-" + uuid.uuid4().hex[:12]
     history, calls, text = [], [], ""
     extra = {"tomato": {"conversation_id": run, "restore_pii": True, "prompt": {"slug": PROMPT, "variables": {"order_id": order_id, "complaint": complaint}}}}
@@ -77,7 +78,7 @@ def resolve(client, shop, order_id, complaint, fail_providers=()):
     done = shop.outcome(order_id)
     if problem or not text.strip():
         # Whatever goes wrong, the customer gets an answer and a person gets the case.
-        if not done["refund_inr"] and not done["ticket"]:
+        if not done["refund_inr"] and (not done["ticket"] or done["ticket_closed"]):
             tools.escalate_to_human(f"{problem or 'The agent gave no reply.'} Complaint: {complaint}")
             done = shop.outcome(order_id)
         text = fallback_message(done)

@@ -35,7 +35,7 @@ With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the 
    AGENT_PASSWORD=
    ```
 
-   `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
+   To keep its records through restarts, also add `DATABASE_URL=${{Postgres.DATABASE_URL}}`. It uses tables of its own there. `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
 4. **Settings → Networking → Generate Domain.** Each run makes 2 to 4 model calls.
 
 ## The platform's own models
@@ -45,6 +45,12 @@ Nothing to set up. The gateway's image holds three small models: one for the cac
 - To use less memory, set `MODELS_COMMAND` to `off`: strict requests are then refused, and Indian languages are matched word for word. Set `CACHE_MODELS_DIR` to `none` to do the same for English.
 - To give the models a machine of their own, build the Dockerfile's `models` stage there and set `MODELS_URL` on the gateway to its private address. Nothing else changes; this is how Docker Compose runs them.
 - The cache shares the budgets' Redis unless `CACHE_REDIS_URL` is set.
+
+## Optional
+
+- `ALERT_WEBHOOK` on the gateway posts new alerts to a chat; `TICKET_WEBHOOK` on the agent does the same for cases that need a person. Slack, Mattermost and Google Chat webhooks work.
+- To connect Claude or another assistant, make a key under **Assistants** in the dashboard.
+- Backups are not automatic. See [RUNBOOK.md](RUNBOOK.md#backups).
 
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 

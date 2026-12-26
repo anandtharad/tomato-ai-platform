@@ -20,6 +20,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       KEY_PEPPER: ${KEY_PEPPER:?set in .env}
       EVAL_HOOKS_ENABLED: ${EVAL_HOOKS_ENABLED:-false}
+      EVAL_HOOKS_PER_MINUTE: ${EVAL_HOOKS_PER_MINUTE:-120}
+      TEAM_MAX_INFLIGHT: ${TEAM_MAX_INFLIGHT:-0}
       CHAOS_ENABLED: ${CHAOS_ENABLED:-true}
       GLOBAL_DAILY_CAP_INR: ${GLOBAL_DAILY_CAP_INR:-500}
       INR_PER_USD: ${INR_PER_USD:-92.95}
@@ -48,6 +50,7 @@ services:
       DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
       REDIS_URL: redis://redis:6379/0
       CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?set in .env}
+      ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       KEY_PEPPER: ${KEY_PEPPER}
       GATEWAY_URL: http://gateway:8080
     healthcheck:
@@ -67,6 +70,8 @@ services:
       GATEWAY_URL: http://gateway:8080
       GATEWAY_PUBLIC_URL: ${PUBLIC_URL:-http://localhost}
       TOMATO_API_KEY: ${AGENT_API_KEY:-}
+      DATABASE_URL: postgresql://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
+      TICKET_WEBHOOK: ${TICKET_WEBHOOK:-}
       AGENT_PASSWORD: ${CONSOLE_PASSWORD}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/healthz')"]

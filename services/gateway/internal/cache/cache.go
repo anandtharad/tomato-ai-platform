@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,6 +106,23 @@ func Skip(r *llm.Request) string {
 	}
 	return ""
 }
+
+// timely finds questions whose answer changes by itself.
+var timely = regexp.MustCompile(`(?i)\b(?:right now|just now|currently|today|tonight|tomorrow|yesterday|latest|live score|what(?:'s| is) the (?:time|date)|this (?:hour|morning|evening|week)|aaj|abhi|kal)\b|(?:^|[\s"])(?:आज|अभी|कल|फिलहाल)(?:[\s?।"]|$)`)
+
+const timelyTTL = time.Minute
+
+// Life is how long an answer to this request may be reused: as the team set it, but
+// only for a minute if the question is about now.
+func Life(r *llm.Request, ttl time.Duration) time.Duration {
+	if timely.MatchString(r.Messages[len(r.Messages)-1].Text()) {
+		return min(ttl, timelyTTL)
+	}
+	return ttl
+}
+
+// ErrTooLarge: the answer is fine, only not worth the memory.
+var ErrTooLarge = errors.New("the answer is too long to keep")
 
 // NewQuery must be given the request after personal data has been hidden.
 // Whatever else shapes routing belongs in policy.
@@ -327,8 +345,11 @@ func (c *Cache) Keep(ctx context.Context, q Query, a Answer, ttl time.Duration) 
 		q.vector = q.coming.wait(remoteLimit)
 	}
 	b, err := json.Marshal(a)
-	if err != nil || len(b) > maxAnswer {
+	if err != nil {
 		return err
+	}
+	if len(b) > maxAnswer {
+		return ErrTooLarge
 	}
 	var total *redis.IntCmd
 	tidy := rand.IntN(tidyEvery) == 0
