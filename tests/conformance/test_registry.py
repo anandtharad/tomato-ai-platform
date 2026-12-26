@@ -196,3 +196,59 @@ def test_only_one_experiment_of_a_kind_even_at_once():
     won = [g["name"] for g in got if "name" in g]
     assert len(won) == 1 and all("already running" in g["error"] for g in got if "error" in g)
     api("POST", f"experiments/{won[0]}/stop", {})
+
+
+def scored(slug, version, models, seconds=40):
+    for _ in range(seconds * 4):
+        rows = [r for r in api("GET", f"prompts/{slug}")["scores"]["rows"] if r["version"] == version]
+        if {r["model"] for r in rows} >= set(models):
+            return {r["model"]: r for r in rows}
+        time.sleep(0.25)
+    raise AssertionError("not scored")
+
+
+def test_scores_decide_which_model_a_prompt_gets(ai, slug):
+    # Models answer with their own name, so the test cases can favour one of them.
+    add(slug, "Who are you?")
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": "gemini-3.1-flash-lite", "match": "contains"}] * 20)
+    api("PUT", f"prompts/{slug}/tests", {"dataset": slug})
+    plain = ai.chat.completions.with_raw_response.create(model="auto", messages=[], extra_body={"tomato": {"prompt": {"slug": slug}, "policy": "cheapest"}})
+    assert plain.headers["x-tomato-model"] != "gemini-3.1-flash-lite" and "x-tomato-ranked-by" not in plain.headers
+    run = api("POST", f"prompts/{slug}/score", {})["id"]
+    done = finish(run, 60)
+    assert done["status"] == "done" and len(done["models"]) >= 10
+    rows = scored(slug, 1, ["gemini-3.1-flash-lite", "openai/gpt-oss-20b"])
+    assert (rows["gemini-3.1-flash-lite"]["correct"], rows["openai/gpt-oss-20b"]["correct"]) == (20, 0) and rows["gemini-3.1-flash-lite"]["cost"] > 0
+    time.sleep(1)
+    for policy in ("cheapest", "fastest", "best"):
+        r = ai.chat.completions.with_raw_response.create(model="auto", messages=[], extra_body={"tomato": {"prompt": {"slug": slug}, "policy": policy}})
+        assert r.headers["x-tomato-model"] == "gemini-3.1-flash-lite" and r.headers["x-tomato-ranked-by"] == "evals" and r.headers["x-tomato-policy"] == policy
+    # Without the prompt, nothing has changed.
+    r = ai.chat.completions.with_raw_response.create(model="auto", messages=[{"role": "user", "content": "Who are you?"}])
+    assert r.headers["x-tomato-model"] == plain.headers["x-tomato-model"] and "x-tomato-ranked-by" not in r.headers
+
+
+def test_a_new_version_is_tested_by_itself(slug):
+    first = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "ECHO wrong"}], "variables": {}})
+    assert first["run"] == "" and "No test cases" in first["not_tested"]
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": "right"}] * 20)
+    api("PUT", f"prompts/{slug}/tests", {"dataset": slug})
+    second = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "ECHO right"}], "variables": {}})
+    run = finish(second["run"])
+    assert run["automatic"] and run["versions"] == [1, 2] and len(run["models"]) == 2 and run["gates"]["2"] == ""
+    api("POST", f"prompts/{slug}/labels/production", {"version": 2, "run_id": second["run"]})
+    third = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "ECHO right!"}], "variables": {}})
+    again = finish(third["run"])
+    old = {(x["item"], x["model"]): x["request_id"] for x in run["results"] if x["version"] == 2}
+    kept = [x for x in again["results"] if x["version"] == 2]
+    assert again["models"] == run["models"] and kept and all(old[x["item"], x["model"]] == x["request_id"] for x in kept)  # not asked twice
+
+
+def test_broken_json_still_costs_money(slug):
+    form = {"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "object", "properties": {"never": {"type": "string"}}, "required": ["never"]}}}
+    api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "hi"}], "variables": {}, "response_format": form})
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": {"never": "x"}}] * 20)
+    run = api("POST", "runs", {"slug": slug, "versions": [1], "models": ["openai/gpt-oss-20b"], "dataset": slug})["id"]
+    assert finish(run)["status"] == "done"
+    row = scored(slug, 1, ["openai/gpt-oss-20b"])["openai/gpt-oss-20b"]
+    assert (row["cases"], row["correct"], row["bad_json"]) == (20, 0, 20) and row["cost"] > 0

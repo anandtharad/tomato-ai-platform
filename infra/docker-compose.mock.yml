@@ -1,5 +1,9 @@
 # Local development and CI: every provider is played by mockllm. Never deploy this.
 services:
+  console:
+    environment: {AUTO_EVAL_CALLS_PER_DAY: "100000", DEMO_PASSWORD: "tomato-judge-2026"}
+  agent:
+    environment: {DEMO_PASSWORD: "tomato-judge-2026"}
   gateway:
     environment: {MOCK_LLM_URL: "http://mockllm:8090", EVAL_HOOKS_ENABLED: "true", EVAL_HOOKS_PER_MINUTE: "100000", TTFT_TIMEOUT_MS: "1500", IDLE_TIMEOUT_MS: "1500"}
     depends_on:

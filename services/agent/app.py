@@ -49,8 +49,11 @@ SESSION = 12 * 3600
 COOKIE = "agent_session"
 
 
+GUEST = os.environ.get("DEMO_PASSWORD", "")  # a second password, for judges
+
+
 def right(password):
-    return secrets.compare_digest(password.encode(), PASSWORD.encode())
+    return any(p and secrets.compare_digest(password.encode(), p.encode()) for p in (PASSWORD, GUEST))
 
 
 def session_id(token):

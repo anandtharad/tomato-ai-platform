@@ -159,6 +159,7 @@ def test_the_agent_has_a_sign_in_page():
     cookie = ok.headers["Set-Cookie"].split(";")[0]
     assert ok.code == 303 and http("GET", "/agent/api/orders", headers={"Cookie": cookie})[0] == 200
     assert http("GET", "/agent/api/orders", headers={"Cookie": cookie[:-1]})[0] == 401
+    assert post("tomato-judge-2026").code == 303
 
 
 def test_a_prompt_can_belong_to_one_team(two_teams):
@@ -222,3 +223,16 @@ def test_giving_a_prompt_away_is_on_record():
     p = api("GET", "prompts/" + slug)
     assert [(h["from_team"], h["to_team"], h["who"]) for h in p["handovers"]] == [(team, "", "Platform admin"), ("", team, "Platform admin")]
     assert p["versions"][0]["who"] == "Platform admin"
+
+
+def test_the_judges_account_reads_and_changes_nothing():
+    status, c, _, _ = login("judge", "tomato-judge-2026")
+    assert status == 200
+    me = as_(c, "GET", "api/me")[1]
+    assert me["role"] == "viewer" and me["can"] == [] and not me["own_password"]
+    for path in ("overview", "traces", "teams", "prompts", "runs", "experiments"):
+        assert as_(c, "GET", "api/" + path)[0] == 200
+    assert as_(c, "GET", "api/keys")[0] == as_(c, "GET", "api/people")[0] == 403
+    assert as_(c, "POST", "api/teams", NEW_TEAM)[0] == 403 and as_(c, "POST", "api/prompts/refund_triage/versions", {})[0] == 403
+    assert "error" in as_(c, "POST", "api/me/password", {"old": "tomato-judge-2026", "new": "mine-now-123456"})[1]
+    assert http("GET", "/dashboard/api/overview", headers={"Authorization": "Bearer tomato-judge-2026"})[0] == 401

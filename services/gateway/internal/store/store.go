@@ -208,7 +208,39 @@ func loadPrompts(ctx context.Context, tx pgx.Tx, into map[string]*prompt.Prompt)
 			into[slug].Team = team
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, "SELECT slug, version, model, cases, correct, p50_ms, cost_micro, measured_at FROM prompt_scores")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var slug, model string
+		var n int
+		var x prompt.Score
+		if err := rows.Scan(&slug, &n, &model, &x.Cases, &x.Correct, &x.P50, &x.Cost, &x.At); err != nil {
+			return err
+		}
+		if p := into[slug]; p != nil {
+			if p.Scores == nil {
+				p.Scores = map[int]prompt.Scores{}
+			}
+			if p.Scores[n] == nil {
+				p.Scores[n] = prompt.Scores{}
+			}
+			p.Scores[n][model] = x
+		}
+	}
 	return rows.Err()
+}
+
+// Scores is how each model did on a prompt version, if that has been tested.
+func (s *Store) Scores(slug string, version int) prompt.Scores {
+	if p := s.snap.Load().prompts[slug]; p != nil {
+		return p.Scores[version]
+	}
+	return nil
 }
 
 // Experiment returns the running experiment of a kind for a team. One made for

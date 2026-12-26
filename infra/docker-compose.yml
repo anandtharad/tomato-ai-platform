@@ -51,6 +51,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?set in .env}
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      AUTO_EVAL_CALLS_PER_DAY: ${AUTO_EVAL_CALLS_PER_DAY:-80}
       KEY_PEPPER: ${KEY_PEPPER}
       GATEWAY_URL: http://gateway:8080
     healthcheck:
@@ -72,6 +74,7 @@ services:
       TOMATO_API_KEY: ${AGENT_API_KEY:-}
       DATABASE_URL: postgresql://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
       TICKET_WEBHOOK: ${TICKET_WEBHOOK:-}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
       AGENT_PASSWORD: ${CONSOLE_PASSWORD}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/healthz')"]

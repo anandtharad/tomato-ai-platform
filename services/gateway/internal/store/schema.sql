@@ -104,6 +104,32 @@ CREATE TABLE IF NOT EXISTS prompt_handovers (
   who     text NOT NULL,
   at      timestamptz NOT NULL DEFAULT now()
 );
+-- How well each model does each prompt version, from its latest eval. Routing uses it;
+-- see route.Plan.
+CREATE TABLE IF NOT EXISTS prompt_scores (
+  slug        text NOT NULL,
+  version     integer NOT NULL,
+  model       text NOT NULL,
+  cases       integer NOT NULL,       -- answered
+  correct     integer NOT NULL,
+  bad_json    integer NOT NULL,       -- answered, but never in the form asked for
+  no_answer   integer NOT NULL,       -- failed or refused, so not among the cases
+  p50_ms      integer NOT NULL,
+  p95_ms      integer NOT NULL,
+  cost_micro  bigint NOT NULL,        -- of all the cases together
+  dataset     text NOT NULL,
+  revision    integer NOT NULL,
+  run_id      uuid,
+  measured_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (slug, version, model)
+);
+CREATE OR REPLACE TRIGGER prompt_scores_bump AFTER INSERT OR UPDATE OR DELETE ON prompt_scores
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
+-- The cases each new version of a prompt is tested on by itself.
+CREATE TABLE IF NOT EXISTS prompt_tests (
+  slug    text PRIMARY KEY,
+  dataset text NOT NULL
+);
 CREATE TABLE IF NOT EXISTS prompt_moves (
   id           bigserial PRIMARY KEY,
   slug         text NOT NULL,

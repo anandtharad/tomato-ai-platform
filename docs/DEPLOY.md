@@ -1,6 +1,6 @@
 # Deploy on Railway
 
-New accounts get a 30-day trial with $5 of credit and no sleeping. After it, the Free plan sleeps idle services.
+New accounts get a trial: 30 days or $5 of use, whichever ends first. After it Railway stops the services, and its Free plan has room for 3, while this needs 4 (gateway, agent, Postgres, Redis). To stay up longer, move to the Hobby plan before the trial ends. Check the current terms on [Railway's pricing page](https://railway.com/pricing). The workflow `live` looks at the site every 3 hours, and GitHub emails you if it does not answer.
 
 1. Sign in at [railway.com](https://railway.com) with the GitHub account that owns this repository.
 2. **New Project → Deploy from GitHub repo →** `tomato-ai-platform`.
@@ -49,7 +49,9 @@ Nothing to set up. The gateway's image holds three small models: one for the cac
 ## Optional
 
 - `ALERT_WEBHOOK` on the gateway posts new alerts to a chat; `TICKET_WEBHOOK` on the agent does the same for cases that need a person. Slack, Mattermost and Google Chat webhooks work.
+- `DEMO_PASSWORD` on the gateway and the agent opens a read-only account, `judge`. It is meant to be published, so use a password you use nowhere else.
 - To connect Claude or another assistant, make a key under **Assistants** in the dashboard.
+- `AUTO_EVAL_CALLS_PER_DAY` on the gateway limits the evals that new prompt versions start by themselves; 0 turns them off.
 - Backups are not automatic. See [RUNBOOK.md](RUNBOOK.md#backups).
 
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.

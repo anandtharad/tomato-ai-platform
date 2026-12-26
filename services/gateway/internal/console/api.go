@@ -166,7 +166,7 @@ func (c *Console) queue(ctx context.Context) map[string]any {
 }
 
 const summary = `request_id, ts, team, conversation_id, policy, requested_model, provider, model, status, error_type, stream, tools, partial, schema_repaired,
- prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt, cache, cache_score::float8 AS cache_score, cache_question, (saved_micro / 1e6)::float8 AS saved, experiment, arm`
+ prompt_tokens, completion_tokens, (cost_micro / 1e6)::float8 AS cost, latency_ms, ttft_ms, overhead_us, fallbacks, chaos, pii, prompt, cache, cache_score::float8 AS cache_score, cache_question, (saved_micro / 1e6)::float8 AS saved, experiment, arm, ranked`
 
 func (c *Console) traces(w http.ResponseWriter, r *http.Request) {
 	rows, err := c.findTraces(r.Context(), r.URL.Query(), 100)

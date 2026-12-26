@@ -20,7 +20,10 @@ var seedJSON []byte
 
 var name = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,60}$`)
 
-const maxCalls = 600
+const (
+	maxCalls  = 600
+	maxModels = 12
+)
 
 // problem is a mistake the person can fix.
 type problem string
@@ -50,12 +53,14 @@ func (c *Console) admin(mux *http.ServeMux) {
 	handle("POST /dashboard/api/prompts/{slug}/versions", c.addVersion)
 	handle("POST /dashboard/api/prompts/{slug}/labels/{label}", c.moveLabel)
 	handle("PUT /dashboard/api/prompts/{slug}/owner", c.setOwner)
+	handle("PUT /dashboard/api/prompts/{slug}/tests", c.setTests)
+	handle("POST /dashboard/api/prompts/{slug}/score", c.scoreAll)
 	handle("GET /dashboard/api/datasets", func(ctx context.Context, _ *http.Request) (any, error) {
 		return c.rows(ctx, "SELECT name, revision, items, jsonb_array_length(items) AS size FROM datasets ORDER BY name")
 	})
 	handle("PUT /dashboard/api/datasets/{name}", c.putDataset)
 	handle("GET /dashboard/api/runs", func(ctx context.Context, _ *http.Request) (any, error) {
-		return c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, status, error, summary, created_at, finished_at,
+		return c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, automatic, status, error, summary, created_at, finished_at,
 			jsonb_array_length(items) * cardinality(versions) * cardinality(models) AS calls, (SELECT count(*)::int FROM eval_results WHERE run_id = id) AS answered
 			FROM eval_runs ORDER BY created_at DESC LIMIT 50`)
 	})
@@ -186,7 +191,11 @@ func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 		return nil, err
 	}
 	handovers, err := c.rows(ctx, "SELECT from_team, to_team, who, at FROM prompt_handovers WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
-	return map[string]any{"slug": slug, "team": team, "versions": versions, "labels": labels, "moves": moves, "handovers": handovers}, err
+	if err != nil {
+		return nil, err
+	}
+	scores, err := c.scores(ctx, slug)
+	return map[string]any{"slug": slug, "team": team, "scores": scores, "versions": versions, "labels": labels, "moves": moves, "handovers": handovers}, err
 }
 
 func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) {
@@ -199,7 +208,11 @@ func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) 
 	}
 	slug := r.PathValue("slug")
 	n, err := c.saveVersion(ctx, slug, in.Version, in.Note, 0)
-	return map[string]int{"version": n}, err
+	if err != nil {
+		return nil, err
+	}
+	run, why := c.autoTest(ctx, slug, n)
+	return map[string]any{"version": n, "run": run, "not_tested": why}, nil
 }
 
 // saveVersion adds the next version. With only set, it does nothing unless that
@@ -354,18 +367,25 @@ func (c *Console) putDataset(ctx context.Context, r *http.Request) (any, error) 
 	return map[string]any{"name": n, "size": len(items), "revision": revision}, err
 }
 
+type newRun struct {
+	Slug     string   `json:"slug"`
+	Versions []int    `json:"versions"`
+	Models   []string `json:"models"`
+	Dataset  string   `json:"dataset"`
+}
+
 func (c *Console) startRun(ctx context.Context, r *http.Request) (any, error) {
-	var in struct {
-		Slug     string   `json:"slug"`
-		Versions []int    `json:"versions"`
-		Models   []string `json:"models"`
-		Dataset  string   `json:"dataset"`
-	}
+	var in newRun
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
-	if len(in.Versions) < 1 || len(in.Versions) > 4 || len(in.Models) < 1 || len(in.Models) > 4 {
-		return nil, problem("Choose 1 to 4 versions and 1 to 4 models.")
+	id, err := c.queueRun(ctx, in, false)
+	return map[string]string{"id": id}, err
+}
+
+func (c *Console) queueRun(ctx context.Context, in newRun, automatic bool) (string, error) {
+	if len(in.Versions) < 1 || len(in.Versions) > 4 || len(in.Models) < 1 || len(in.Models) > maxModels {
+		return "", problem("Choose 1 to 4 versions and 1 to 12 models.")
 	}
 	seen := map[string]bool{}
 	for _, v := range in.Versions {
@@ -375,33 +395,33 @@ func (c *Console) startRun(ctx context.Context, r *http.Request) (any, error) {
 		seen["m"+m] = true
 	}
 	if len(seen) != len(in.Versions)+len(in.Models) {
-		return nil, problem("The same version or model was chosen twice.")
+		return "", problem("The same version or model was chosen twice.")
 	}
 	var known int
 	if err := c.Pool.QueryRow(ctx, "SELECT count(*) FROM prompt_versions WHERE slug = $1 AND version = ANY($2)", in.Slug, in.Versions).Scan(&known); err != nil {
-		return nil, err
+		return "", err
 	}
 	if known != len(in.Versions) {
-		return nil, problem("One of those versions does not exist.")
+		return "", problem("One of those versions does not exist.")
 	}
 	var items []Item
 	var revision int
 	if err := c.Pool.QueryRow(ctx, "SELECT items, revision FROM datasets WHERE name = $1", in.Dataset).Scan(&items, &revision); errors.Is(err, pgx.ErrNoRows) {
-		return nil, problem("There is no dataset with that name.")
+		return "", problem("There is no dataset with that name.")
 	} else if err != nil {
-		return nil, err
+		return "", err
 	}
 	if n := len(items) * len(in.Versions) * len(in.Models); n > maxCalls {
-		return nil, problem(fmt.Sprintf("That would make %d calls; the limit is %d.", n, maxCalls))
+		return "", problem(fmt.Sprintf("That would make %d calls; the limit is %d.", n, maxCalls))
 	}
 	var id string
-	err := c.Pool.QueryRow(ctx, "INSERT INTO eval_runs (slug, versions, models, dataset, items, revision, scoring) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::text",
-		in.Slug, in.Versions, in.Models, in.Dataset, items, revision, scoringRules).Scan(&id)
-	return map[string]string{"id": id}, err
+	err := c.Pool.QueryRow(ctx, "INSERT INTO eval_runs (slug, versions, models, dataset, items, revision, scoring, automatic) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text",
+		in.Slug, in.Versions, in.Models, in.Dataset, items, revision, scoringRules, automatic).Scan(&id)
+	return id, err
 }
 
 func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {
-	rows, err := c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, revision, scoring, items, status, error, summary, created_at, finished_at,
+	rows, err := c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, revision, scoring, automatic, items, status, error, summary, created_at, finished_at,
 		(SELECT version FROM prompt_labels l WHERE l.slug = e.slug AND label = 'production') AS live FROM eval_runs e WHERE id::text = $1`, r.PathValue("id"))
 	if err != nil {
 		return nil, err
@@ -460,6 +480,9 @@ func (c *Console) seed(ctx context.Context) error {
 			continue
 		}
 		if _, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Dataset, s.Items); err != nil {
+			return err
+		}
+		if _, err := c.Pool.Exec(ctx, "INSERT INTO prompt_tests (slug, dataset) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Slug, s.Dataset); err != nil {
 			return err
 		}
 	}

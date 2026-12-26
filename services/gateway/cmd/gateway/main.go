@@ -157,6 +157,9 @@ func run() error {
 	}
 
 	go s.ReportHealth(ctx)
+	if s.Cache != nil {
+		go s.Cache.KeepWarm(ctx, 20*time.Second)
+	}
 	// Small deployments can run the dashboard here instead of as its own service.
 	ingested := make(chan struct{})
 	if pw := os.Getenv("CONSOLE_PASSWORD"); pw != "" {

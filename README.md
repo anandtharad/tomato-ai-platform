@@ -16,6 +16,37 @@ Then point any OpenAI SDK at `http://localhost/v1` with the returned key and `mo
 
 For real providers, add at least two keys to `infra/.env` and run `make up`. Set `SITE_ADDRESS` to a hostname that resolves to the machine and Caddy obtains a certificate. To host it on Railway instead, see [docs/DEPLOY.md](docs/DEPLOY.md).
 
+## Try it live
+
+| | Address | Sign in |
+|---|---|---|
+| Gateway | `https://tomato-ai-platform-production-f8ed62e1.up.railway.app` | make a key: `curl -X POST <address>/api/eval/team` |
+| Dashboard | [/dashboard/](https://tomato-ai-platform-production-f8ed62e1.up.railway.app/dashboard/) | `judge` / `tomato-judge-2026`, which can look at everything and change nothing |
+| Refund agent | [agent-production-03686743.up.railway.app](https://agent-production-03686743.up.railway.app) | `tomato-judge-2026` |
+
+To try the parts that change things, run it locally with `make env mock`: sign in as `admin` with `CONSOLE_PASSWORD` from `infra/.env`. Every setting is explained in [`.env.example`](.env.example).
+
+## Feature status
+
+| | Feature | Status |
+|---|---|---|
+| M1 | Chat completions, streaming, tool calls, keys per team | Live, on Groq, Google and OpenRouter. OpenAI, Anthropic and Together are built and tested against a simulator only |
+| M2 | Policies, fallback, retries, circuit breaker, chaos header | Live |
+| M3 | ₹ and token budgets, requests per minute, clear 429s | Live |
+| M4 | Semantic cache with threshold, TTL, isolation, hit rate | Live, Hindi included. Cautious: it reuses about 1 rewording in 4 |
+| M5 | Personal data, blocked topics, JSON with one correction | Live. Strict mode also hides names and addresses |
+| M6 | Prompt registry, datasets, evals, promotion | Live. The shipped set has 20 cases |
+| M7 | A record per request, dashboard, alerts | Live |
+| M8 | Refund agent | Live. Orders are invented and no money moves |
+| G1 | Admin pages for teams, keys, budgets, policies | Live |
+| G2 | Load test | Done: [numbers](#tests) with real and simulated providers |
+| G3 | Shadow traffic with a comparison | Live; tested with simulated providers only |
+| Bonus | MCP server | Live |
+| Bonus | A/B routing with live metrics | Live; quality needs apps to send scores; tested with simulated providers only |
+| Bonus | Hindi personal data | Live. Numbers in any Indian script; names in strict mode, not measured on a large Hindi set |
+
+How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md). How AI was used to build it is in [docs/AI_USAGE.md](docs/AI_USAGE.md).
+
 ## What happens to a request
 
 1. **Authenticate** against an in-memory snapshot of teams and keys. Postgres can be down.
@@ -149,6 +180,19 @@ Evals run the same cases through several versions and models, with fallback off,
 
 Going live needs at least 20 cases, and a new version that comes out ahead of the live one in 95% of 10,000 repeated draws from them (more when several are tried at once), or that is cheaper and at worst 5 points less accurate. That is a rule of thumb about these cases, not a probability of being better in general. Otherwise a person must give a reason, which is kept. A change reaches every gateway in under a second, with no deploy.
 
+### Which model gets a prompt
+
+Models are good at different things, so every finished eval keeps a score for each model on each prompt version, in `prompt_scores`: right answers, broken JSON, failures to answer, speed, and cost. A request that uses a tested prompt is ordered by them, first choice and stand-ins alike:
+
+1. Models within 10 points of the best one. Among these the team's policy decides: `cheapest` by **cost per right answer**, `fastest` by time to the first word, `best` by share right.
+2. Models not tested, in the usual order.
+3. Models known to do it worse.
+4. Free backup models.
+
+A model needs 20 cases, tested in the last 30 days, to count. `X-Tomato-Ranked-By: evals` marks requests ordered this way. A dearer stand-in is only tried if the team's budget covers it. Requests that do not use a registry prompt go by policy alone, as before.
+
+A prompt can have its own test cases. Each new version is then tested by itself against the live one, on two models of different providers, reusing the live version's recent answers. `AUTO_EVAL_CALLS_PER_DAY` (80) limits this, because free quotas are small. **Test every model**, on the prompt's page, does the rest.
+
 An example ships with the platform. On 2026-12-25, 20 cases on real models:
 
 | Version | Model | Accuracy | p50 | p95 | ₹ per 1,000 calls |
@@ -211,7 +255,7 @@ Memory afterwards was 285 MB. The p95 is the 30 ms the cache may spend on a ques
 - **Evals check exact answers.** Open-ended writing would need a model or a person to judge it, and the shipped set of 20 cases is an example, not a benchmark.
 - **Costs are calculated**, from list prices, a fixed exchange rate and the usage providers report. They are not invoices: no taxes, discounts or price changes since the catalogue was read.
 - **A request with no output limit** is held at 512 tokens, so it can cost more than was held. Budgets stop the next request, not one already running. One request may always run on whatever budget is left, or the last rupee could never be spent.
-- **Quality scores** behind `best` are set by hand in the catalogue. Evals do not change them.
+- **Quality scores** behind `best` are set by hand in the catalogue. They only decide where a prompt has not been tested; see [which model gets a prompt](#which-model-gets-a-prompt).
 - **Unknown model names** are routed by policy, as the brief asks. Set `"fallback": false` to insist on a model.
 - **One region, one database, no paid support.** See [docs/RUNBOOK.md](docs/RUNBOOK.md) for alerts, backups and what to do when something breaks, and [SECURITY.md](SECURITY.md) for what is and is not defended against.
 

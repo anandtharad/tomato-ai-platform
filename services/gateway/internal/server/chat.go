@@ -20,6 +20,7 @@ import (
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/llm"
 	"tomato/gateway/internal/pii"
+	"tomato/gateway/internal/prompt"
 	"tomato/gateway/internal/provider"
 	"tomato/gateway/internal/route"
 	"tomato/gateway/internal/schema"
@@ -81,6 +82,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	var req llm.Request
 	promptUsed := ""
+	var scores prompt.Scores
 	fill := func(q *llm.Request) *apiErr {
 		if q.Tomato == nil || q.Tomato.Prompt == nil {
 			return nil
@@ -98,6 +100,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			return &apiErr{400, "invalid_request_error", "invalid_prompt", err.Error(), "tomato.prompt", 0}
 		}
 		promptUsed = fmt.Sprintf("%s@%d", v.Slug, v.Version)
+		scores = s.Store.Scores(v.Slug, v.Version)
 		if ref.Version == 0 {
 			promptUsed += " (" + label + ")"
 		}
@@ -156,7 +159,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		reject(apiErr{403, "content_policy_violation", "blocked_topic", fmt.Sprintf("Your team's content policy blocks this topic: %s.", t), "messages", 0})
 		return
 	}
-	plan := s.Router.Plan(&req, policy)
+	plan, measured := s.Router.Plan(&req, policy, scores)
+	if measured {
+		rec.Ranked = "evals"
+		w.Header().Set("X-Tomato-Ranked-By", rec.Ranked)
+	}
 	if len(plan) == 0 {
 		reject(apiErr{400, "invalid_request_error", "unsupported_combination", "No configured model supports this combination of images, n, tools and response_format.", "", 0})
 		return
@@ -243,6 +250,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			tokens = prior.TotalTokens
 			rec.PromptTokens, rec.CompletionTokens, rec.CostMicroINR = prior.PromptTokens, prior.CompletionTokens, bill.owed
 			setAttemptHeaders(w, rec, policy)
+			w.Header().Set("X-Tomato-Cost-Inr", strconv.FormatFloat(inr(bill.owed), 'f', -1, 64)) // refused, but paid for
 			reject(apiErr{422, "invalid_response_error", "schema_validation_failed", "The model's reply did not match the JSON schema, even after one repair attempt:\n" + problem, "response_format", 0})
 			return
 		}
