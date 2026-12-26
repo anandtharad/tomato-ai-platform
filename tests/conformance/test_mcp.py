@@ -11,10 +11,17 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from conftest import BASE, client, http, new_team
-from test_registry import PASSWORD, pytestmark  # noqa: F401
+from test_registry import AUTH, PASSWORD, api, pytestmark  # noqa: F401
 
 
-def session(work, password=PASSWORD):
+def key(name="tests", **kw):
+    return api("POST", "keys", {"name": name, **kw})
+
+
+KEY = key()["key"] if PASSWORD else ""
+
+
+def session(work, password=KEY):
     async def go():
         async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {password}"}) as h, streamable_http_client(BASE + "/dashboard/mcp", http_client=h) as s, ClientSession(s[0], s[1]) as c:
             await c.initialize()
@@ -30,7 +37,7 @@ def ask(tool, **args):
     return text if bad else json.loads(text)
 
 
-def raw(body, password=PASSWORD, **headers):
+def raw(body, password=KEY, **headers):
     status, _, text = http("POST", "/dashboard/mcp", body, {"Authorization": f"Bearer {password}", **headers})
     return status, json.loads(text) if text.startswith("{") else text
 
@@ -97,3 +104,38 @@ def test_a_browser_is_led_to_the_page():
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.build_opener(Stay).open(urllib.request.Request(BASE + "/dashboard/mcp", headers={"Accept": "text/html"}))
     assert e.value.code == 303 and e.value.headers["Location"] == "/dashboard/#mcp"
+
+
+LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+
+
+def test_the_platform_password_does_not_open_mcp():
+    assert raw(LIST, password=PASSWORD)[0] == 401
+    assert http("POST", "/dashboard/mcp", LIST, AUTH)[0] == 401
+
+
+def test_an_assistant_key_opens_nothing_else():
+    for path in ("overview", "teams", "keys", "people", "me", "prompts"):
+        assert http("GET", "/dashboard/api/" + path, headers={"Authorization": "Bearer " + KEY})[0] == 401
+    assert http("POST", "/v1/chat/completions", {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}, {"Authorization": "Bearer " + KEY})[0] == 401
+
+
+def test_a_key_for_totals_never_shows_a_prompt():
+    k = key(scope="numbers")["key"]
+    names = {t["name"] for t in raw(LIST, password=k)[1]["result"]["tools"]}
+    assert names == {"spend_report", "budget_status", "platform_health", "get_experiment"}
+    r = raw({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "find_requests", "arguments": {}}}, password=k)[1]
+    assert "no tool called" in r["error"]["message"]
+
+
+def test_keys_are_replaced_cancelled_and_never_shown_again():
+    k = key("Asha's laptop", days=1)
+    new = api("POST", f"keys/{k['id']}/rotate", {})["key"]
+    assert raw(LIST, password=k["key"])[0] == 401 and raw(LIST, password=new)[0] == 200
+    listed = next(x for x in api("GET", "keys") if x["id"] == k["id"])
+    assert listed["last_used"] and new.split("_")[-1] not in json.dumps(api("GET", "keys"))
+    api("POST", f"keys/{k['id']}/cancel", {})
+    assert raw(LIST, password=new)[0] == 401
+    assert next(x for x in api("GET", "keys") if x["id"] == k["id"])["revoked_by"] == "Platform admin"
+    assert "ended" in api("POST", f"keys/{k['id']}/rotate", {}, ok=False)["error"]
+    assert "365" in api("POST", "keys", {"name": "x", "days": 4000}, ok=False)["error"]

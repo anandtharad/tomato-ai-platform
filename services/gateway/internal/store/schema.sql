@@ -57,6 +57,11 @@ CREATE TABLE IF NOT EXISTS experiments (
   started_at timestamptz NOT NULL DEFAULT now(),
   stopped_at timestamptz
 );
+-- One of a kind at a time for a team, or for all teams. Should two be running from
+-- before this rule, the newer one stays.
+UPDATE experiments e SET stopped_at = now() WHERE stopped_at IS NULL AND EXISTS (SELECT 1 FROM experiments n
+  WHERE n.stopped_at IS NULL AND n.kind = e.kind AND n.team_id IS NOT DISTINCT FROM e.team_id AND (n.started_at, n.name) > (e.started_at, e.name));
+CREATE UNIQUE INDEX IF NOT EXISTS experiments_running ON experiments (kind, coalesce(team_id, '00000000-0000-0000-0000-000000000000')) WHERE stopped_at IS NULL;
 CREATE OR REPLACE TRIGGER experiments_bump AFTER INSERT OR UPDATE OR DELETE ON experiments
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
 CREATE TABLE IF NOT EXISTS feedback (
@@ -89,6 +94,16 @@ CREATE TABLE IF NOT EXISTS prompt_owners (
 );
 CREATE OR REPLACE TRIGGER prompt_owners_bump AFTER INSERT OR UPDATE OR DELETE ON prompt_owners
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
+ALTER TABLE prompt_versions ADD COLUMN IF NOT EXISTS who text NOT NULL DEFAULT '';
+-- Who gave a prompt to whom. Rows are only ever added.
+CREATE TABLE IF NOT EXISTS prompt_handovers (
+  id      bigserial PRIMARY KEY,
+  slug    text NOT NULL,
+  from_team text NOT NULL,  -- empty for every team
+  to_team   text NOT NULL,
+  who     text NOT NULL,
+  at      timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS prompt_moves (
   id           bigserial PRIMARY KEY,
   slug         text NOT NULL,

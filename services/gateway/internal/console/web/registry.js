@@ -72,15 +72,18 @@ async function promptPage(slug) {
       ? el("div", { class: "row" }, why, act("Roll back to version " + v.version, async () => { await get(`prompts/${slug}/labels/production`, { body: { version: v.version, reason: why.value } }); await refresh(); }))
       : el("div", { class: "row" }, el("a", { class: "act", href: `#evals`, onclick: () => (draft = { slug, versions: [live, v.version] }) }, `Test against version ${live}`), why,
         act("Go live without a test", async () => { await get(`prompts/${slug}/labels/production`, { body: { version: v.version, reason: why.value, force: true } }); await refresh(); }));
-    return el("section", {}, el("h2", {}, `Version ${v.version} `, tag), el("p", { class: "sub" }, [day(v.created_at), v.note].filter(Boolean).join(". ")),
+    return el("section", {}, el("h2", {}, `Version ${v.version} `, tag), el("p", { class: "sub" }, [day(v.created_at) + (v.who ? ", by " + v.who : ""), v.note].filter(Boolean).join(". ")),
       prev ? diff(flat(prev), flat(v)) : el("pre", { class: "diff" }, el("span", {}, flat(v))), prev ? el("p", { class: "sub" }, `Compared with version ${prev.version}`) : null, go);
   });
   const moves = el("table");
   table(moves, [["When"], ["Who"], ["Change"], ["Reason"], ["Evidence"]], p.moves.map((m) => el("tr", {}, el("td", {}, day(m.moved_at)), el("td", {}, m.who || "–"), el("td", {}, `${m.label === "production" ? "Live" : m.label}: ${m.from_version ? `version ${m.from_version} → ` : ""}version ${m.to_version}`),
     el("td", { class: "wrap" }, m.reason), el("td", {}, m.run_id ? el("a", { href: "#run-" + m.run_id }, "Eval") : m.forced ? "None, by choice" : "–"))), "No changes yet.");
+  const handed = el("table");
+  table(handed, [["When"], ["Who"], ["Change"]], p.handovers.map((h) => el("tr", {}, el("td", {}, day(h.at)), el("td", {}, h.who || "–"), el("td", {}, `${h.from_team || "Every team"} → ${h.to_team || "every team"}`))), "");
   $("prompt").replaceChildren(el("a", { href: "#prompts", class: "back" }, "← All prompts"),
     head(slug, `${live ? `Version ${live} is live` : "No version is live"}, for ${p.team ? p.team + " only" : "every team"}.`, only("prompts", () => act("Who may use it", () => ownerForm(slug, p.team))), !(can("prompts") || (can("own prompts") && p.team === me.team)) ? null : act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main")), ...versions,
-    el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)));
+    el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)),
+    ...(p.handovers.length ? [el("section", {}, el("h2", {}, "Who could use it"), el("div", { class: "scroll" }, handed))] : []));
 }
 
 function ownerForm(slug, team) {
@@ -102,7 +105,7 @@ async function evals() {
   if (draft && !sheet && can("runs")) newEval(list, sets, over);
 }
 function newEval(list, sets, over) {
-  const slug = el("select", {}, list.map((p) => el("option", { value: p.slug }, p.slug))), set = el("select", {}, sets.map((s) => el("option", { value: s.name }, `${s.name} (${s.size} items)`)));
+  const slug = el("select", {}, list.map((p) => el("option", { value: p.slug }, p.slug))), set = el("select", {}, sets.map((s) => el("option", { value: s.name }, `${s.name}, revision ${s.revision} (${s.size} cases)`)));
   const vers = el("div", { class: "row" }), found = new Map((over.health || []).flatMap((g) => g.models.map((m) => [m.model, m.provider]))), names = [...found.keys()],
     first = new Set([names[0], names.find((m) => found.get(m) !== found.get(names[0]))]), cost = el("p", { class: "sub" });
   const models = names.map((m) => el("label", {}, el("input", { type: "checkbox", value: m, ...(first.has(m) ? { checked: "" } : {}) }), " " + m));
@@ -132,17 +135,17 @@ async function runPage(id) {
   clearTimeout(watching);
   const r = await get("runs/" + encodeURIComponent(id)), total = r.items.length * r.versions.length * r.models.length, s = r.summary;
   if (r.status === "queued" || r.status === "running") watching = setTimeout(() => { if (location.hash === "#run-" + id) refresh(true); }, 2000);
-  const parts = [el("a", { href: "#evals", class: "back" }, "← All evals"), el("div", {}, head(`${r.slug}, version ${r.versions.join(" vs ")}`, `${r.dataset}, ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
+  const parts = [el("a", { href: "#evals", class: "back" }, "← All evals"), el("div", {}, head(`${r.slug}, version ${r.versions.join(" vs ")}`, `${r.dataset} (revision ${r.revision}), ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
     r.status === "queued" || r.status === "running" ? el("div", { class: "row" }, el("span", { class: "meter wide" }, el("span", { style: `width:${(100 * r.results.length) / total}%` })), !can("runs") ? null : act("Cancel", async () => { await get(`runs/${id}/cancel`, { body: {} }); await refresh(true); })) : null)];
   if (s) {
     const best = Math.max(...s.cells.map((c) => c.accuracy)), t = el("table");
     table(t, [["Version"], ["Model"], ["Accuracy"], ["p50 time", 1], ["p95 time", 1], ["Cost per 1,000", 1], ["Cost per right answer", 1], ["No answer", 1]], s.cells.map((c) => el("tr", {}, el("td", {}, "Version " + c.version), el("td", {}, c.model),
       el("td", {}, el("div", { class: "bar" }, el("span", { style: `width:${Math.round(100 * c.accuracy)}px` }), c.accuracy === best ? el("strong", {}, pct(c.accuracy, 1)) : pct(c.accuracy, 1))), num(ms(c.p50_ms)), num(ms(c.p95_ms)), num(rupees(c.cost_per_1000)), num(c.cost_per_correct === null ? "–" : rupees(c.cost_per_correct)), num(c.errors || "–"))), "Nothing was answered.");
-    parts.push(el("section", {}, el("h2", {}, "Results"), el("p", { class: "sub" }, "A case is right when every expected field matches"), el("div", { class: "scroll" }, t)));
+    parts.push(el("section", {}, el("h2", {}, "Results"), el("p", { class: "sub" }, "A case is right when all of what was expected is there. Text has to match whole, unless the case asks only that it be contained."), el("div", { class: "scroll" }, t)));
     for (const k of s.compares || []) {
       const why = r.gates[k.version], live = r.live === k.version;
       parts.push(el("section", { class: "card" }, el("h2", {}, `Is version ${k.version} better than version ${k.against}?`),
-        el("p", {}, `It fixed ${k.better} answers and broke ${k.worse}, out of ${k.pairs} compared. Accuracy changed by ${(100 * k.diff).toFixed(0)} points, with a 95% range of ${(100 * k.low).toFixed(0)} to ${(100 * k.high).toFixed(0)}. The chance it is really better is ${k.p_better >= 0.9995 ? "over 99.9%" : (100 * k.p_better).toFixed(1) + "%"}. It costs ${Math.abs(100 * k.cost_diff).toFixed(0)}% ${k.cost_diff >= 0 ? "more" : "less"}.`),
+        el("p", {}, `It fixed ${k.better} answers and broke ${k.worse}, out of ${k.pairs} compared. Accuracy changed by ${(100 * k.diff).toFixed(0)} points, with a 95% range of ${(100 * k.low).toFixed(0)} to ${(100 * k.high).toFixed(0)}. It came out ahead in ${k.p_better >= 0.9995 ? "over 99.9%" : (100 * k.p_better).toFixed(1) + "%"} of 10,000 repeated draws from these ${k.items} cases. It costs ${Math.abs(100 * k.cost_diff).toFixed(0)}% ${k.cost_diff >= 0 ? "more" : "less"}.`),
         live ? el("p", {}, el("span", { class: "state" }, `Version ${k.version} is live`)) : why ? el("p", {}, el("span", { class: "state warn" }, "Not ready to go live. "), why)
           : r.live !== k.against ? el("p", {}, `Passed, but version ${r.live} is live now, so this needs a new eval.`)
           : el("div", { class: "row" }, el("span", { class: "state" }, "Passed"), !can("prompts") ? null : act(`Make version ${k.version} live`, async () => { const t0 = performance.now(); await get(`prompts/${r.slug}/labels/production`, { body: { version: k.version, run_id: id } }); await refresh(true); $("fresh").textContent = `Live in ${Math.round(performance.now() - t0)} ms`; }, "main"))));

@@ -49,7 +49,7 @@ func differIndian(x, y []string) string {
 	if opposed(x, y) {
 		return "opposites"
 	}
-	if n := len(x) + len(y); n > 6 && replacedIndian(x, y) {
+	if replacedIndian(x, y) {
 		return "one word replaced"
 	}
 	return ""

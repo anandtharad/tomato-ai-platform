@@ -1,7 +1,7 @@
 """Signing in, and what each role may do."""
 import json
-import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 import urllib.request
 
@@ -158,8 +158,7 @@ def test_the_agent_has_a_sign_in_page():
     ok = post(PASSWORD)
     cookie = ok.headers["Set-Cookie"].split(";")[0]
     assert ok.code == 303 and http("GET", "/agent/api/orders", headers={"Cookie": cookie})[0] == 200
-    until, mark = re.match(r"agent_session=\"?(\d+)\.(\w+)", cookie).groups()
-    assert http("GET", "/agent/api/orders", headers={"Cookie": f"agent_session={int(until) + 9}.{mark}"})[0] == 401
+    assert http("GET", "/agent/api/orders", headers={"Cookie": cookie[:-1]})[0] == 401
 
 
 def test_a_prompt_can_belong_to_one_team(two_teams):
@@ -197,3 +196,29 @@ def test_the_api_honours_who_owns_a_prompt():
     assert status == 400 and "no prompt named" in text and "secret" not in text
     assert "no team" in api("PUT", f"prompts/{slug}/owner", {"team": "nobody"}, ok=False)["error"]
     assert "platform's own evals" in api("POST", "teams", {**NEW_TEAM, "name": "evals"}, ok=False)["error"]
+
+
+def test_two_teams_cannot_share_a_new_name(two_teams):
+    (one, _, _), (two, _, _) = two_teams
+    _, a = person("team", one)
+    _, b = person("team", two)
+    words = {"messages": [{"role": "user", "content": "ECHO hi"}], "variables": {}}
+    for i in range(6):
+        slug = f"t_race_{time.time_ns()}"
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda c: as_(c, "POST", f"api/prompts/{slug}/versions", words)[1], [a, b] * 4))
+        p = api("GET", "prompts/" + slug)
+        assert len({v["who"] for v in p["versions"]}) == 1 and p["team"] in (one, two)  # one team wrote every version
+        assert sum("version" in g for g in got) == 4 and sum("taken" in g.get("error", "") for g in got) == 4
+
+
+def test_giving_a_prompt_away_is_on_record():
+    team = json.loads(http("POST", "/api/eval/team", {"name": "given"})[2])["team"]
+    slug = f"t_given_{time.time_ns()}"
+    api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "hi"}], "variables": {}})
+    api("PUT", f"prompts/{slug}/owner", {"team": team})
+    api("PUT", f"prompts/{slug}/owner", {"team": team})  # no change, no record
+    api("PUT", f"prompts/{slug}/owner", {"team": ""})
+    p = api("GET", "prompts/" + slug)
+    assert [(h["from_team"], h["to_team"], h["who"]) for h in p["handovers"]] == [(team, "", "Platform admin"), ("", team, "Platform admin")]
+    assert p["versions"][0]["who"] == "Platform admin"

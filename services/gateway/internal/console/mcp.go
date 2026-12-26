@@ -68,7 +68,7 @@ func (c *Console) tools() []tool {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"totals": out["totals"], "models": out["models"], "failed_attempts": out["attempts"], "refusals": out["refusals"], "gateways": c.health(ctx), "trace_queue": c.queue(ctx)}, nil
+				return map[string]any{"totals": out["totals"], "models": out["models"], "failed_attempts": out["attempts"], "refusals": out["refusals"], "gateways": c.health(ctx), "trace_queue": c.queue(ctx), "alerts": c.alerts(ctx)}, nil
 			}},
 		{Name: "find_requests", Description: "The latest requests, newest first, optionally of one kind. Use get_request for the full text of one.",
 			Input: schemaOf(map[string]any{"show": pick("which kind", "all", "failed", "refused", "fallback", "cache", "pii", "repaired"), "find": text("a team's name, a request id or a conversation id, exactly"), "provider": text("a provider's name")}),
@@ -226,9 +226,9 @@ func (c *Console) mcp(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		send("result", map[string]any{})
 	case "tools/list":
-		send("result", map[string]any{"tools": c.tools()})
+		send("result", map[string]any{"tools": who(r.Context()).allowed(c.tools())})
 	case "tools/call":
-		tools := c.tools()
+		tools := who(r.Context()).allowed(c.tools())
 		i := slices.IndexFunc(tools, func(t tool) bool { return t.Name == in.Params.Name })
 		if i < 0 {
 			deny(-32602, "There is no tool called "+in.Params.Name+".")

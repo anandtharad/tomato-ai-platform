@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import openai
 import pytest
@@ -116,7 +117,7 @@ def test_eval_compares_and_gates(ai, slug):
     add(slug, "ECHO {{first}}", {"first": "string"})
     add(slug, "ECHO right {{first}}", {"first": "string"})
     add(slug, "ECHO wrong {{first}}", {"first": "string"})
-    api("PUT", f"datasets/{slug}", [{"variables": {"first": "right" if i % 2 else "other"}, "expected": "right"} for i in range(16)])
+    api("PUT", f"datasets/{slug}", [{"variables": {"first": "right" if i % 2 else "other"}, "expected": "right", "match": "contains"} for i in range(20)])
     models = ["gpt-6-luna", "openai/gpt-oss-20b"]
     run = api("POST", "runs", {"slug": slug, "versions": [1, 2, 3], "models": models, "dataset": slug})["id"]
     r = finish(run)
@@ -125,7 +126,7 @@ def test_eval_compares_and_gates(ai, slug):
     assert acc == {(1, m): 0.5 for m in models} | {(2, m): 1 for m in models} | {(3, m): 0.5 for m in models}
     assert all(c["p95_ms"] > 0 and c["cost_per_1000"] > 0 and not c["errors"] for c in r["summary"]["cells"])
     two = r["summary"]["compares"][0]
-    assert (two["better"], two["worse"], two["pairs"]) == (16, 0, 32) and two["p_better"] > 0.99 and two["low"] > 0
+    assert (two["better"], two["worse"], two["pairs"]) == (20, 0, 40) and two["p_better"] > 0.99 and two["low"] > 0
     assert r["gates"]["2"] == "" and "too weak" in r["gates"]["3"]
     assert "too weak" in api("POST", f"prompts/{slug}/labels/production", {"version": 3, "run_id": run}, ok=False)["error"]
     api("POST", f"prompts/{slug}/labels/production", {"version": 2, "run_id": run})
@@ -159,3 +160,39 @@ def test_an_outage_is_not_a_wrong_answer(slug):
 def test_the_example_is_there():
     p = api("GET", "prompts/refund_triage")
     assert len(p["versions"]) >= 2 and any(d["name"] == "refund_cases" and d["size"] == 20 for d in api("GET", "datasets"))
+
+
+def test_cases_that_prove_nothing_are_refused(slug):
+    for bad in ({"expected": ""}, {"expected": {}}, {"variables": {}}, {"expected": "x", "match": "fuzzy"}):
+        assert "Item 1" in api("PUT", f"datasets/{slug}", [{"variables": {}, **bad}], ok=False)["error"]
+    items = [{"variables": {}, "expected": "x"}]
+    assert api("PUT", f"datasets/{slug}", items)["revision"] == 1
+    assert api("PUT", f"datasets/{slug}", items)["revision"] == 1  # nothing changed
+    assert api("PUT", f"datasets/{slug}", items * 2)["revision"] == 2
+
+
+def at_once(*jobs):
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        return [f.result() for f in [pool.submit(j) for j in jobs]]
+
+
+def test_two_promotions_cannot_use_the_same_evidence(slug):
+    for word in ("wrong", "right", "right"):
+        add(slug, "ECHO " + word)
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": "right"}] * 20)
+    run = api("POST", "runs", {"slug": slug, "versions": [1, 2, 3], "models": ["openai/gpt-oss-20b"], "dataset": slug})["id"]
+    assert finish(run)["gates"] == {"2": "", "3": ""}
+    got = at_once(*[lambda v=v: api("POST", f"prompts/{slug}/labels/production", {"version": v, "run_id": run}, ok=False) for v in (2, 3)])
+    lost = [g["error"] for g in got if "error" in g]
+    # Whichever went second was judged against version 1, which is no longer live. Moving
+    # back from 3 to 2 is a roll-back, which needs no evidence.
+    assert len(lost) == 1 and "which is live now" in lost[0] or not lost and api("GET", f"prompts/{slug}")["moves"][0]["to_version"] == 2
+
+
+def test_only_one_experiment_of_a_kind_even_at_once():
+    team = json.loads(http("POST", "/api/eval/team", {"name": "exp"})[2])["team"]
+    names = [f"race-{uuid.uuid4().hex[:8]}" for _ in range(8)]
+    got = at_once(*[lambda n=n: api("POST", "experiments", {"name": n, "kind": "ab", "team": team, "model": "openai/gpt-oss-20b", "percent": 50}, ok=False) for n in names])
+    won = [g["name"] for g in got if "name" in g]
+    assert len(won) == 1 and all("already running" in g["error"] for g in got if "error" in g)
+    api("POST", f"experiments/{won[0]}/stop", {})

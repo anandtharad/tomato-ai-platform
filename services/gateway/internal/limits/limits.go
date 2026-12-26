@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"sync"
 	"time"
@@ -28,10 +27,9 @@ var (
 )
 
 const (
-	reservationTTL = 5 * time.Minute // longer than the longest allowed request
-	periodTTL      = 40 * 24 * time.Hour
-	sendTimeout    = 2 * time.Second
-	globalFor      = time.Second // how long a reading of the platform total is trusted
+	holdTTL     = 5 * time.Minute // longer than the longest allowed request
+	periodTTL   = 40 * 24 * time.Hour
+	sendTimeout = 2 * time.Second
 )
 
 type Limiter struct {
@@ -41,11 +39,6 @@ type Limiter struct {
 
 	start sync.Once
 	jobs  chan *job
-
-	mu     sync.Mutex
-	total  int64 // platform spend today, as last read plus what we added since
-	day    string
-	readAt time.Time
 }
 
 type Ask struct {
@@ -64,32 +57,11 @@ type Decision struct {
 	RemainingReqs int
 	SpentMicro    int64
 	ReservedMicro int64
-	Period        string
+	Period        string // the team's month
+	Day           string // the platform's day, empty if it has no cap
 }
 
 func (l *Limiter) Period() string { return l.Now().In(IST).Format("2006-01") }
-
-func (l *Limiter) globalKey() string { return "spend:global:" + l.Now().In(IST).Format("2006-01-02") }
-
-// overCap checks the platform's daily cap. It is one number for every team, so
-// reading it for each request would tie all teams to one Redis. Reading it once a
-// second instead means spending can pass the cap by about a second's worth.
-func (l *Limiter) overCap(ctx context.Context) (bool, error) {
-	if l.GlobalCap < 0 {
-		return false, nil
-	}
-	key := l.globalKey()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.day != key || time.Since(l.readAt) > globalFor {
-		n, err := l.Redis.Get(ctx, key).Int64()
-		if err != nil && !errors.Is(err, redis.Nil) {
-			return false, err
-		}
-		l.total, l.day, l.readAt = n, key, time.Now()
-	}
-	return l.total >= l.GlobalCap, nil
-}
 
 // PeriodEnd is when the current budget month resets.
 func (l *Limiter) PeriodEnd() time.Time {
@@ -102,66 +74,109 @@ func (l *Limiter) budgetKeys(team, period string) []string {
 	return []string{b, b + ":exp", b + ":res"}
 }
 
-func (l *Limiter) Admit(ctx context.Context, a Ask) (Decision, error) {
-	d := Decision{Period: l.Period()}
-	hard := 0
-	if a.HardStop {
-		hard = 1
-	}
-	if over, err := l.overCap(ctx); err != nil {
-		return d, err
-	} else if over {
-		d.Verdict = "global"
-		return d, nil
-	}
-	keys := append([]string{"rl:{" + a.TeamID + "}:" + a.KeyID}, l.budgetKeys(a.TeamID, d.Period)...)
-	raw, err := l.run(ctx, admitScript, keys, a.RPM, a.RequestID, a.EstMicro, a.EstTokens, a.BudgetMicro,
-		a.TokenBudget, hard, reservationTTL.Milliseconds(), int(periodTTL.Seconds()))
-	if err != nil {
-		return d, err
-	}
-	v, _ := raw.([]any)
-	if len(v) != 5 {
-		return d, fmt.Errorf("admit: unexpected reply %v", raw)
-	}
-	var n [5]int64
-	for i := 1; i < 5; i++ {
-		n[i], _ = v[i].(int64)
-	}
-	d.Verdict, _ = v[0].(string)
-	d.RetryAfter, d.RemainingReqs = time.Duration(n[1])*time.Millisecond, int(n[2])
-	d.SpentMicro, d.ReservedMicro = n[3], n[4]
-	return d, nil
+func platformKeys(day string) []string {
+	return []string{"day:{platform}:" + day, "day:{platform}:" + day + ":exp", "day:{platform}:" + day + ":res"}
 }
 
-// Settle swaps the reservation for the actual cost. Call once per admitted request.
-func (l *Limiter) Settle(ctx context.Context, team, period, requestID string, micro int64, tokens int) error {
-	if micro > 0 {
-		key := l.globalKey()
-		l.mu.Lock()
-		if l.day == key {
-			l.total += micro
-		}
-		l.mu.Unlock()
-		_, err := l.Redis.Pipelined(ctx, func(p redis.Pipeliner) error {
-			p.IncrBy(ctx, key, micro)
-			p.Expire(ctx, key, 48*time.Hour)
-			return nil
-		})
-		if err != nil {
-			slog.Error("platform total not updated", "micro_inr", micro, "err", err)
-		}
+// Admit holds a request's likely cost against its team's month and the platform's
+// day, or says which limit it would break.
+func (l *Limiter) Admit(ctx context.Context, a Ask) (Decision, error) {
+	d := Decision{Period: l.Period()}
+	if l.GlobalCap >= 0 {
+		d.Day = l.Now().In(IST).Format("2006-01-02")
 	}
-	_, err := l.run(ctx, settleScript, l.budgetKeys(team, period), requestID, micro, tokens, int(periodTTL.Seconds()))
-	return err
+	return l.hold(ctx, a, d)
+}
+
+// Raise changes what an admitted request holds, before it costs more than was
+// planned. Unless the verdict is ok, the hold is as it was.
+func (l *Limiter) Raise(ctx context.Context, a Ask, d Decision, from Ask) (Decision, error) {
+	got, err := l.hold(ctx, a, d)
+	if err == nil && got.Verdict != "ok" && got.Verdict != "rate" {
+		_, err = l.hold(ctx, from, d) // one of the two may have been raised
+	}
+	return got, err
+}
+
+func (l *Limiter) hold(ctx context.Context, a Ask, d Decision) (Decision, error) {
+	type answer struct {
+		n   [5]int64
+		v   string
+		err error
+	}
+	ask := func(keys []string, rpm int, budget, tokens int64, hard bool) (r answer) {
+		stop := 0
+		if hard {
+			stop = 1
+		}
+		raw, err := l.run(ctx, admitScript, keys, rpm, a.RequestID, a.EstMicro, a.EstTokens, budget, tokens, stop,
+			holdTTL.Milliseconds(), int(periodTTL.Seconds()))
+		v, _ := raw.([]any)
+		if err != nil || len(v) != 5 {
+			r.err = errors.Join(err, errors.New("budget script gave no answer"))
+			return r
+		}
+		for i := 1; i < 5; i++ {
+			r.n[i], _ = v[i].(int64)
+		}
+		r.v, _ = v[0].(string)
+		return r
+	}
+	// Both are asked at once, so they travel to Redis together.
+	platform := make(chan answer, 1)
+	if d.Day != "" {
+		go func() { platform <- ask(platformKeys(d.Day), 0, l.GlobalCap, -1, true) }()
+	} else {
+		platform <- answer{v: "ok"}
+	}
+	team := ask(append(l.budgetKeys(a.TeamID, d.Period), "rl:{"+a.TeamID+"}:"+a.KeyID), a.RPM, a.BudgetMicro, a.TokenBudget, a.HardStop)
+	all := <-platform
+	d.Verdict, d.RetryAfter, d.RemainingReqs = team.v, time.Duration(team.n[1])*time.Millisecond, int(team.n[2])
+	d.SpentMicro, d.ReservedMicro = team.n[3], team.n[4]
+	if d.Verdict == "ok" && all.v == "budget" {
+		d.Verdict = "global"
+	}
+	return d, errors.Join(team.err, all.err)
+}
+
+// Release gives back whatever a refused request may hold.
+func (l *Limiter) Release(ctx context.Context, team string, d Decision, requestID string) error {
+	return l.settle(ctx, team, d, requestID, 0, 0, 0)
+}
+
+// Settle swaps the hold for the actual cost. Repeating it is harmless.
+func (l *Limiter) Settle(ctx context.Context, team string, d Decision, requestID string, micro int64, tokens int) error {
+	return l.settle(ctx, team, d, requestID, micro, tokens, 1)
+}
+
+func (l *Limiter) settle(ctx context.Context, team string, d Decision, requestID string, micro int64, tokens, count int) error {
+	one := func(keys []string) error {
+		_, err := l.run(ctx, settleScript, keys, requestID, micro, tokens, int(periodTTL.Seconds()), count)
+		return err
+	}
+	platform := make(chan error, 1)
+	if d.Day != "" {
+		go func() { platform <- one(platformKeys(d.Day)) }()
+	} else {
+		platform <- nil
+	}
+	return errors.Join(one(l.budgetKeys(team, d.Period)), <-platform)
 }
 
 type Usage struct {
 	SpentMicro, ReservedMicro, Tokens, Requests int64
 }
 
+// Usage also closes holds that have expired, so a quiet team's figures settle too.
 func (l *Limiter) Usage(ctx context.Context, team string) (Usage, error) {
-	m, err := l.Redis.HGetAll(ctx, l.budgetKeys(team, l.Period())[0]).Result()
+	keys := l.budgetKeys(team, l.Period())
+	if n, err := l.Redis.ZCount(ctx, keys[1], "-inf", strconv.FormatInt(time.Now().UnixMilli(), 10)).Result(); err == nil && n > 0 {
+		sweep := "usage:sweep" // held and released in one go; the script does the rest
+		if _, err := l.run(ctx, admitScript, keys, 0, sweep, 0, 0, -1, -1, 0, holdTTL.Milliseconds(), int(periodTTL.Seconds())); err == nil {
+			_, _ = l.run(ctx, settleScript, keys, sweep, 0, 0, int(periodTTL.Seconds()), 0)
+		}
+	}
+	m, err := l.Redis.HGetAll(ctx, keys[0]).Result()
 	n := func(k string) int64 { v, _ := strconv.ParseInt(m[k], 10, 64); return v }
 	return Usage{n("spent"), n("reserved"), n("tok"), n("requests")}, err
 }

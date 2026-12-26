@@ -10,16 +10,20 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
 
 	"tomato/gateway/internal/cache"
 	"tomato/gateway/internal/limits"
@@ -32,14 +36,16 @@ import (
 )
 
 type Config struct {
-	FXInrPerUSD  float64
-	EvalHooks    bool
-	Chaos        bool
-	MaxInflight  int
-	TTFTTimeout  time.Duration
-	IdleTimeout  time.Duration
-	TotalTimeout time.Duration
-	ShadowMicro  int64 // what shadow traffic may spend in a month
+	FXInrPerUSD   float64
+	EvalHooks     bool
+	HookPerMinute int // teams one address may make in a minute
+	Chaos         bool
+	MaxInflight   int
+	TeamInflight  int // the most one team may have running
+	TTFTTimeout   time.Duration
+	IdleTimeout   time.Duration
+	TotalTimeout  time.Duration
+	ShadowMicro   int64 // what shadow traffic may spend in a month
 }
 
 type Server struct {
@@ -53,25 +59,33 @@ type Server struct {
 	Cache    *cache.Cache
 	Console  http.Handler // nil when the dashboard runs elsewhere
 
-	slots    chan struct{}
-	retrying chan struct{} // retry budget: a tenth of capacity
-	settles  sync.WaitGroup
-	topics   sync.Map
-	flights  flights
-	shadows  chan struct{} // how many shadow calls may run at once
-	reg      *prometheus.Registry
-	requests *prometheus.CounterVec
-	overhead prometheus.Histogram
-	attempts *prometheus.CounterVec
-	cost     *prometheus.CounterVec
-	guessed  prometheus.Counter
-	cached   *prometheus.CounterVec
+	slots     chan struct{}
+	retrying  chan struct{} // retry budget: a tenth of capacity
+	settles   sync.WaitGroup
+	unsettled atomic.Int64
+	closing   chan struct{}
+	crowd     crowd
+	topics    sync.Map
+	flights   flights
+	shadows   chan struct{} // how many shadow calls may run at once
+	reg       *prometheus.Registry
+	requests  *prometheus.CounterVec
+	overhead  prometheus.Histogram
+	attempts  *prometheus.CounterVec
+	cost      *prometheus.CounterVec
+	guessed   prometheus.Counter
+	cached    *prometheus.CounterVec
 }
 
 func New(s *Server) *Server {
 	s.slots = make(chan struct{}, s.MaxInflight)
 	s.retrying = make(chan struct{}, max(1, s.MaxInflight/10))
 	s.shadows = make(chan struct{}, maxShadows)
+	s.closing = make(chan struct{})
+	s.crowd = crowd{teams: map[string]*atomic.Int64{}, refused: map[string]refusal{}}
+	if s.TeamInflight <= 0 {
+		s.TeamInflight = max(1, s.MaxInflight/2)
+	}
 	s.reg = prometheus.NewRegistry()
 	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_requests_total"}, []string{"provider", "model", "status"})
 	s.attempts = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_provider_attempts_total"}, []string{"provider", "outcome"})
@@ -82,6 +96,7 @@ func New(s *Server) *Server {
 	s.cached = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_cache_lookups_total"}, []string{"result"})
 	s.reg.MustRegister(s.cached, s.requests, s.attempts, s.cost, s.overhead, s.guessed,
 		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "tomato_traces_dropped_total"}, func() float64 { return float64(s.Recorder.Dropped.Load()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_unsettled_requests", Help: "Spending not recorded yet"}, func() float64 { return float64(s.unsettled.Load()) }),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_inflight_requests"}, func() float64 { return float64(len(s.slots)) }))
 	for _, m := range s.Router.Catalog.Models {
 		b := s.Router.Breaker(m)
@@ -129,7 +144,7 @@ func (s *Server) ReportHealth(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
-		h := trace.Health{Gateway: host, Dropped: s.Recorder.Dropped.Load(), Inflight: len(s.slots)}
+		h := trace.Health{Gateway: host, Dropped: s.Recorder.Dropped.Load(), Inflight: len(s.slots), Unsettled: s.unsettled.Load(), Degraded: s.degraded(ctx)}
 		for _, m := range s.Router.Catalog.Models {
 			h.Models = append(h.Models, trace.ModelHealth{Provider: m.Provider.Name, Model: m.ID, Breaker: s.Router.Breaker(m).State().String(), TTFT: s.Router.TTFT(m)})
 		}
@@ -145,7 +160,7 @@ func (s *Server) ReportHealth(ctx context.Context) {
 }
 
 // Drain waits for budget settlements still in flight. Call after HTTP shutdown.
-func (s *Server) Drain() { s.settles.Wait() }
+func (s *Server) Drain() { close(s.closing); s.settles.Wait() }
 
 type apiErr struct {
 	status          int
@@ -188,6 +203,18 @@ func (s *Server) auth(r *http.Request) *store.Key {
 	return s.Store.Authenticate(r.Context(), strings.TrimSpace(token))
 }
 
+// degraded lists what is away that requests can do without.
+func (s *Server) degraded(ctx context.Context) []string {
+	out := []string{}
+	if s.PIIModel != nil && !s.PIIModel.Alive(ctx) {
+		out = append(out, "models")
+	}
+	if s.Store.Stale() {
+		out = append(out, "database")
+	}
+	return out
+}
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
@@ -198,8 +225,12 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	if err := s.Limits.Redis.Ping(ctx).Err(); err != nil {
 		status, redisState = 503, "down"
 	}
+	// Without these, requests are still answered: strict ones are refused, and
+	// questions in Indian languages are reused word for word only.
+	degraded := s.degraded(ctx)
+	models := s.PIIModel != nil && !slices.Contains(degraded, "models")
 	writeJSON(w, status, map[string]any{"redis": redisState, "upstream": upstream,
-		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": s.PIIModel != nil, "cache": s.cacheMode(), "cache_indian": s.Cache != nil && s.Cache.Remote != nil})
+		"providers": s.Router.Catalog.Names(), "config_version": s.Store.Version(), "pii_model": models, "cache": s.cacheMode(), "cache_indian": models && s.Cache != nil && s.Cache.Remote != nil, "degraded": degraded})
 }
 
 func (s *Server) cacheMode() string {
@@ -251,6 +282,35 @@ const (
 	maxRPM       = 100_000
 )
 
+// tooManyTeams keeps the open hook from being used to fill the database. It is
+// generous: a grader may make a team for every test.
+func (s *Server) tooManyTeams(r *http.Request) time.Duration {
+	from, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if f := r.Header.Get("X-Forwarded-For"); f != "" { // the last entry is the one our own proxy saw
+		from = strings.TrimSpace(f[strings.LastIndex(f, ",")+1:])
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	now := time.Now()
+	minute, day := "teams:"+from+":"+now.Format("1504"), "teams:all:"+now.Format("2006-01-02")
+	var mine, all *redis.IntCmd
+	_, err := s.Limits.Redis.Pipelined(ctx, func(p redis.Pipeliner) error {
+		mine, all = p.Incr(ctx, minute), p.Incr(ctx, day)
+		p.Expire(ctx, minute, 2*time.Minute)
+		p.Expire(ctx, day, 25*time.Hour)
+		return nil
+	})
+	switch {
+	case err != nil: // making a team needs the database, not Redis
+		return 0
+	case all.Val() > 50*int64(s.HookPerMinute):
+		return time.Hour
+	case mine.Val() > int64(s.HookPerMinute):
+		return time.Duration(60-now.Second()) * time.Second
+	}
+	return 0
+}
+
 func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		RPM           *int     `json:"rpm"`
@@ -266,6 +326,10 @@ func (s *Server) evalTeam(w http.ResponseWriter, r *http.Request) {
 	}
 	bad := func(param, msg string) { fail(w, apiErr{400, "invalid_request_error", "invalid_value", msg, param, 0}) }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	if wait := s.tooManyTeams(r); wait > 0 {
+		fail(w, apiErr{429, "rate_limit_error", "too_many_teams", "Too many teams were made from this address. Try again shortly.", "", wait})
+		return
+	}
 	if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) { // an empty body is allowed
 		bad("", "Request body must be a JSON object.")
 		return

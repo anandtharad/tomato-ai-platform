@@ -44,13 +44,14 @@ func (c *Console) admin(mux *http.ServeMux) {
 	c.authRoutes(mux, handle)
 	c.teamRoutes(handle)
 	c.experimentRoutes(handle)
+	c.keyRoutes(handle)
 	handle("GET /dashboard/api/prompts", c.listPrompts)
 	handle("GET /dashboard/api/prompts/{slug}", c.getPrompt)
 	handle("POST /dashboard/api/prompts/{slug}/versions", c.addVersion)
 	handle("POST /dashboard/api/prompts/{slug}/labels/{label}", c.moveLabel)
 	handle("PUT /dashboard/api/prompts/{slug}/owner", c.setOwner)
 	handle("GET /dashboard/api/datasets", func(ctx context.Context, _ *http.Request) (any, error) {
-		return c.rows(ctx, "SELECT name, items, jsonb_array_length(items) AS size FROM datasets ORDER BY name")
+		return c.rows(ctx, "SELECT name, revision, items, jsonb_array_length(items) AS size FROM datasets ORDER BY name")
 	})
 	handle("PUT /dashboard/api/datasets/{name}", c.putDataset)
 	handle("GET /dashboard/api/runs", func(ctx context.Context, _ *http.Request) (any, error) {
@@ -83,20 +84,31 @@ func (c *Console) listPrompts(ctx context.Context, _ *http.Request) (any, error)
 		WHERE $1 = '' OR o.team_id IS NULL OR o.team_id::text = $1 GROUP BY v.slug ORDER BY v.slug`, who(ctx).TeamID)
 }
 
-// owner says which team a prompt belongs to: none if it is shared.
-func (c *Console) owner(ctx context.Context, slug string) (id, name string, exists bool, err error) {
-	err = c.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1), coalesce(min(o.team_id::text), ''), coalesce(min(t.slug), '')
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// lockPrompt makes other changes to the same prompt wait until this one is done, so
+// what was checked is still true when it is written.
+func lockPrompt(ctx context.Context, tx pgx.Tx, slug string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", "prompt:"+slug)
+	return err
+}
+
+// belongsTo says which team a prompt belongs to: none if it is shared.
+func belongsTo(ctx context.Context, db querier, slug string) (id, name string, exists bool, err error) {
+	err = db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1), coalesce(min(o.team_id::text), ''), coalesce(min(t.slug), '')
 		FROM prompt_owners o JOIN teams t ON t.id = o.team_id WHERE o.slug = $1`, slug).Scan(&exists, &id, &name)
 	return id, name, exists, err
 }
 
 // mayEdit stops a team member from changing a prompt that is not their team's.
-func (c *Console) mayEdit(ctx context.Context, slug string) error {
+func mayEdit(ctx context.Context, tx pgx.Tx, slug string) error {
 	me := who(ctx)
 	if me.TeamID == "" {
 		return nil
 	}
-	id, _, exists, err := c.owner(ctx, slug)
+	id, _, exists, err := belongsTo(ctx, tx, slug)
 	switch {
 	case err != nil:
 		return err
@@ -116,32 +128,49 @@ func (c *Console) setOwner(ctx context.Context, r *http.Request) (any, error) {
 		return nil, err
 	}
 	slug := r.PathValue("slug")
-	if _, _, exists, err := c.owner(ctx, slug); err != nil {
-		return nil, err
-	} else if !exists {
-		return nil, problem("There is no prompt with that name.")
-	}
-	if in.Team == "" {
-		_, err := c.Pool.Exec(ctx, "DELETE FROM prompt_owners WHERE slug = $1", slug)
-		return map[string]bool{"ok": true}, err
-	}
-	tag, err := c.Pool.Exec(ctx, "INSERT INTO prompt_owners (slug, team_id) SELECT $1, id FROM teams WHERE slug = $2 ON CONFLICT (slug) DO UPDATE SET team_id = excluded.team_id", slug, in.Team)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = problem("There is no team with that name.")
-	}
+	err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
+		if err := lockPrompt(ctx, tx, slug); err != nil {
+			return err
+		}
+		_, before, exists, err := belongsTo(ctx, tx, slug)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return problem("There is no prompt with that name.")
+		}
+		if before == in.Team {
+			return nil
+		}
+		if in.Team == "" {
+			if _, err := tx.Exec(ctx, "DELETE FROM prompt_owners WHERE slug = $1", slug); err != nil {
+				return err
+			}
+		} else {
+			tag, err := tx.Exec(ctx, "INSERT INTO prompt_owners (slug, team_id) SELECT $1, id FROM teams WHERE slug = $2 ON CONFLICT (slug) DO UPDATE SET team_id = excluded.team_id", slug, in.Team)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return problem("There is no team with that name.")
+			}
+		}
+		_, err = tx.Exec(ctx, "INSERT INTO prompt_handovers (slug, from_team, to_team, who) VALUES ($1,$2,$3,$4)", slug, before, in.Team, who(ctx).Name)
+		return err
+	})
 	return map[string]bool{"ok": true}, err
 }
 
 func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 	slug := r.PathValue("slug")
-	id, team, _, err := c.owner(ctx, slug)
+	id, team, _, err := belongsTo(ctx, c.Pool, slug)
 	if err != nil {
 		return nil, err
 	}
 	if mine := who(ctx).TeamID; mine != "" && id != "" && id != mine {
 		return nil, problem("There is no prompt with that name.")
 	}
-	versions, err := c.rows(ctx, "SELECT version, body, note, created_at FROM prompt_versions WHERE slug = $1 ORDER BY version DESC", slug)
+	versions, err := c.rows(ctx, "SELECT version, body, note, created_at, who FROM prompt_versions WHERE slug = $1 ORDER BY version DESC", slug)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +182,11 @@ func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 		return nil, err
 	}
 	moves, err := c.rows(ctx, "SELECT label, from_version, to_version, reason, run_id::text, forced, moved_at, who FROM prompt_moves WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
-	return map[string]any{"slug": slug, "team": team, "versions": versions, "labels": labels, "moves": moves}, err
+	if err != nil {
+		return nil, err
+	}
+	handovers, err := c.rows(ctx, "SELECT from_team, to_team, who, at FROM prompt_handovers WHERE slug = $1 ORDER BY id DESC LIMIT 30", slug)
+	return map[string]any{"slug": slug, "team": team, "versions": versions, "labels": labels, "moves": moves, "handovers": handovers}, err
 }
 
 func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) {
@@ -165,9 +198,6 @@ func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) 
 		return nil, err
 	}
 	slug := r.PathValue("slug")
-	if err := c.mayEdit(ctx, slug); err != nil {
-		return nil, err
-	}
 	n, err := c.saveVersion(ctx, slug, in.Version, in.Note, 0)
 	return map[string]int{"version": n}, err
 }
@@ -183,7 +213,10 @@ func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version
 		return 0, problem("This prompt cannot be saved: " + err.Error() + ".")
 	}
 	err = pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", "prompt:"+slug); err != nil {
+		if err := lockPrompt(ctx, tx, slug); err != nil {
+			return err
+		}
+		if err := mayEdit(ctx, tx, slug); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, "SELECT coalesce(max(version), 0) + 1 FROM prompt_versions WHERE slug = $1", slug).Scan(&n); err != nil {
@@ -192,7 +225,7 @@ func (c *Console) saveVersion(ctx context.Context, slug string, v prompt.Version
 		if only != 0 && n != only {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO prompt_versions (slug, version, body, note) VALUES ($1, $2, $3, $4)", slug, n, v, note); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO prompt_versions (slug, version, body, note, who) VALUES ($1, $2, $3, $4, $5)", slug, n, v, note, who(ctx).Name); err != nil {
 			return err
 		}
 		if n == 1 { // the first version is live at once; there is nothing to compare it with
@@ -241,54 +274,61 @@ func (c *Console) moveLabel(ctx context.Context, r *http.Request) (any, error) {
 	if !name.MatchString(label) {
 		return nil, problem("Labels use lower-case letters, digits, dashes and underscores.")
 	}
-	var exists bool
-	var live int
-	if err := c.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1 AND version = $2),
-		coalesce((SELECT version FROM prompt_labels WHERE slug = $1 AND label = 'production'), 0)`, slug, in.Version).Scan(&exists, &live); err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, problem(fmt.Sprintf("%s has no version %d.", slug, in.Version))
-	}
-	if label == "production" && in.Version > live && !in.Force {
-		why, err := c.evidence(ctx, slug, live, in.Version, in.RunID)
-		if err != nil {
-			return nil, err
+	err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
+		if err := lockPrompt(ctx, tx, slug); err != nil {
+			return err
 		}
-		if why != "" {
-			return nil, problem(why)
+		var exists bool
+		var live int // read under the lock: evidence against another version is no evidence
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1 AND version = $2),
+			coalesce((SELECT version FROM prompt_labels WHERE slug = $1 AND label = 'production'), 0)`, slug, in.Version).Scan(&exists, &live); err != nil {
+			return err
+		}
+		if !exists {
+			return problem(fmt.Sprintf("%s has no version %d.", slug, in.Version))
+		}
+		if label == "production" && in.Version > live && !in.Force {
+			why, err := evidence(ctx, tx, slug, live, in.Version, in.RunID)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				return problem(why)
+			}
+			if in.Reason == "" {
+				in.Reason = "Passed its eval"
+			}
+		}
+		if in.Force && in.Reason == "" {
+			return problem("Say why this goes live without a passing eval.")
 		}
 		if in.Reason == "" {
-			in.Reason = "Passed its eval"
+			in.Reason = "Moved by hand"
 		}
-	}
-	if in.Force && in.Reason == "" {
-		return nil, problem("Say why this goes live without a passing eval.")
-	}
-	if in.Reason == "" {
-		in.Reason = "Moved by hand"
-	}
-	err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
 		return move(ctx, tx, slug, label, in.Version, in.Reason, in.RunID, in.Force)
 	})
 	return map[string]any{"slug": slug, "label": label, "version": in.Version}, err
 }
 
-func (c *Console) evidence(ctx context.Context, slug string, live, version int, runID string) (string, error) {
+func evidence(ctx context.Context, db querier, slug string, live, version int, runID string) (string, error) {
 	if runID == "" {
 		return "Run an eval against the live version first, or go live without one and give a reason.", nil
 	}
 	var s *Summary
-	err := c.Pool.QueryRow(ctx, "SELECT summary FROM eval_runs WHERE id::text = $1 AND slug = $2 AND status = 'done'", runID, slug).Scan(&s)
+	var scoring int
+	err := db.QueryRow(ctx, "SELECT summary, scoring FROM eval_runs WHERE id::text = $1 AND slug = $2 AND status = 'done'", runID, slug).Scan(&s, &scoring)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && s == nil) {
 		return "That eval run is not finished, or is for another prompt.", nil
 	}
 	if err != nil {
 		return "", err
 	}
+	if scoring != scoringRules {
+		return "The rules for marking answers have changed since that run. Run it again.", nil
+	}
 	for _, k := range s.Compares {
 		if k.Version == version && k.Against == live {
-			return gate(k), nil
+			return gate(k, len(s.Compares)), nil
 		}
 	}
 	return fmt.Sprintf("That run did not compare version %d with version %d, which is live now.", version, live), nil
@@ -304,12 +344,14 @@ func (c *Console) putDataset(ctx context.Context, r *http.Request) (any, error) 
 		return nil, problem("A dataset needs a simple name and between 1 and 500 items.")
 	}
 	for i, it := range items {
-		if it.Expected == nil {
-			return nil, problem(fmt.Sprintf("Item %d has no expected answer.", i+1))
+		if why := it.check(); why != "" {
+			return nil, problem(fmt.Sprintf("Item %d %s.", i+1, why))
 		}
 	}
-	_, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET items = $2", n, items)
-	return map[string]any{"name": n, "size": len(items)}, err
+	var revision int
+	err := c.Pool.QueryRow(ctx, `INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET items = $2,
+		revision = datasets.revision + (datasets.items IS DISTINCT FROM excluded.items)::int RETURNING revision`, n, items).Scan(&revision)
+	return map[string]any{"name": n, "size": len(items), "revision": revision}, err
 }
 
 func (c *Console) startRun(ctx context.Context, r *http.Request) (any, error) {
@@ -343,7 +385,8 @@ func (c *Console) startRun(ctx context.Context, r *http.Request) (any, error) {
 		return nil, problem("One of those versions does not exist.")
 	}
 	var items []Item
-	if err := c.Pool.QueryRow(ctx, "SELECT items FROM datasets WHERE name = $1", in.Dataset).Scan(&items); errors.Is(err, pgx.ErrNoRows) {
+	var revision int
+	if err := c.Pool.QueryRow(ctx, "SELECT items, revision FROM datasets WHERE name = $1", in.Dataset).Scan(&items, &revision); errors.Is(err, pgx.ErrNoRows) {
 		return nil, problem("There is no dataset with that name.")
 	} else if err != nil {
 		return nil, err
@@ -352,13 +395,13 @@ func (c *Console) startRun(ctx context.Context, r *http.Request) (any, error) {
 		return nil, problem(fmt.Sprintf("That would make %d calls; the limit is %d.", n, maxCalls))
 	}
 	var id string
-	err := c.Pool.QueryRow(ctx, "INSERT INTO eval_runs (slug, versions, models, dataset, items) VALUES ($1,$2,$3,$4,$5) RETURNING id::text",
-		in.Slug, in.Versions, in.Models, in.Dataset, items).Scan(&id)
+	err := c.Pool.QueryRow(ctx, "INSERT INTO eval_runs (slug, versions, models, dataset, items, revision, scoring) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::text",
+		in.Slug, in.Versions, in.Models, in.Dataset, items, revision, scoringRules).Scan(&id)
 	return map[string]string{"id": id}, err
 }
 
 func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {
-	rows, err := c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, items, status, error, summary, created_at, finished_at,
+	rows, err := c.rows(ctx, `SELECT id::text, slug, versions, models, dataset, revision, scoring, items, status, error, summary, created_at, finished_at,
 		(SELECT version FROM prompt_labels l WHERE l.slug = e.slug AND label = 'production') AS live FROM eval_runs e WHERE id::text = $1`, r.PathValue("id"))
 	if err != nil {
 		return nil, err
@@ -378,7 +421,7 @@ func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {
 	gates := map[string]string{}
 	if s != nil {
 		for _, k := range s.Compares {
-			gates[strconv.Itoa(k.Version)] = gate(k)
+			gates[strconv.Itoa(k.Version)] = gate(k, len(s.Compares))
 		}
 	}
 	run["gates"] = gates

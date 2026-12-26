@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from urllib.parse import parse_qs
 
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from agent import resolve
 from shop import DEMO, Shop
+from store import open_store
 
 GATEWAY = os.environ["GATEWAY_URL"].rstrip("/")
 PUBLIC = os.environ.get("GATEWAY_PUBLIC_URL", GATEWAY).rstrip("/")
@@ -39,20 +41,22 @@ def api_key():
     raise SystemExit("Set TOMATO_API_KEY, or turn on EVAL_HOOKS_ENABLED at the gateway")
 
 
-shop = Shop()
+shop = Shop(open_store(os.environ.get("DATABASE_URL")))
+RESTARTS = os.environ.get("DEMO_RESTARTS", "on") == "on"  # off where the orders are real
 client = OpenAI(api_key=api_key(), base_url=GATEWAY + "/v1", max_retries=1, timeout=90)
 basic = HTTPBasic(auto_error=False)
 SESSION = 12 * 3600
 COOKIE = "agent_session"
-wrong = {}  # address -> times of recent wrong passwords
 
 
 def right(password):
     return secrets.compare_digest(password.encode(), PASSWORD.encode())
 
 
-def sign(until):
-    return hmac.new(PASSWORD.encode(), f"session:{until}".encode(), hashlib.sha256).hexdigest()
+def session_id(token):
+    """Only this is stored. It depends on the password too, so a new password signs
+    everybody out."""
+    return hmac.new(PASSWORD.encode(), token.encode(), hashlib.sha256).hexdigest()
 
 
 def signed_in(request, c):
@@ -62,8 +66,8 @@ def signed_in(request, c):
             return True
         time.sleep(0.3)
         return False
-    until, _, mark = request.cookies.get(COOKIE, "").partition(".")
-    return until.isdigit() and int(until) > time.time() and hmac.compare_digest(mark.encode(), sign(until).encode())
+    token = request.cookies.get(COOKIE, "")
+    return bool(token) and shop.one("SELECT 1 AS x FROM sessions WHERE id = ? AND until > ?", session_id(token), time.time()) is not None
 
 
 def allowed(request: Request, c: HTTPBasicCredentials | None = Depends(basic)):
@@ -103,23 +107,28 @@ def index(request: Request, c: HTTPBasicCredentials | None = Depends(basic)):
 async def login(request: Request):
     form = parse_qs((await request.body())[:4096].decode(errors="replace"))
     who = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[-1].strip()
-    recent = [t for t in wrong.get(who, []) if t > time.time() - 900]
-    if len(recent) >= 8:
+    since = time.time() - 900
+    if shop.one("SELECT count(*) AS n FROM wrong_passwords WHERE who = ? AND at > ?", who, since)["n"] >= 8:
         return login_page(429, "Too many wrong passwords. Try again in 15 minutes.")
     if not right(form.get("password", [""])[0]):
-        if len(wrong) > 10_000:
-            wrong.clear()
-        wrong[who] = recent + [time.time()]
+        with shop.store.change(who) as run:
+            run("DELETE FROM wrong_passwords WHERE at < ?", (since,))
+            run("INSERT INTO wrong_passwords VALUES (?,?)", (who, time.time()))
         return login_page(401, "That password is not right.")
-    wrong.pop(who, None)
-    until = str(int(time.time()) + SESSION)
+    token = secrets.token_urlsafe(32)
+    with shop.store.change(who) as run:
+        run("DELETE FROM wrong_passwords WHERE who = ?", (who,))
+        run("DELETE FROM sessions WHERE until < ?", (time.time(),))
+        run("INSERT INTO sessions VALUES (?,?)", (session_id(token), time.time() + SESSION))
     r = RedirectResponse("./", 303)
-    r.set_cookie(COOKIE, f"{until}.{sign(until)}", max_age=SESSION, httponly=True, samesite="strict", secure=request.headers.get("x-forwarded-proto") == "https")
+    r.set_cookie(COOKIE, token, max_age=SESSION, httponly=True, samesite="strict", secure=request.headers.get("x-forwarded-proto") == "https")
     return r
 
 
 @app.post("/logout")
-def logout():
+def logout(request: Request):
+    with shop.store.change() as run:
+        run("DELETE FROM sessions WHERE id = ?", (session_id(request.cookies.get(COOKIE, "")),))
     r = RedirectResponse("./", 303)
     r.delete_cookie(COOKIE)
     return r
@@ -131,7 +140,7 @@ def orders():
         providers = httpx.get(GATEWAY + "/api/eval/providers", timeout=5).json().get("providers", [])
     except (httpx.HTTPError, ValueError):
         providers = []
-    return {"providers": providers, "dashboard": PUBLIC + "/dashboard/", "orders": [
+    return {"providers": providers, "dashboard": PUBLIC + "/dashboard/", "restarts": RESTARTS, "lasting": shop.store.lasting, "tickets": shop.tickets(), "orders": [
         {"id": d[0], "restaurant": d[2], "items": [{"name": n, "price": p} for n, p in d[5]], "title": d[6], "complaint": d[7], "outcome": shop.outcome(d[0])} for d in DEMO]}
 
 
@@ -139,18 +148,51 @@ class Ask(BaseModel):
     order_id: str = Field(max_length=20)
     complaint: str = Field(min_length=3, max_length=2000)
     fail_providers: list[str] = Field(default=[], max_length=10)
-    reset: bool = False
 
 
 @app.post("/api/resolve", dependencies=[Depends(allowed)])
 def run(ask: Ask):
     if not shop.exists(ask.order_id):
         raise HTTPException(404, "There is no order with that number.")
-    if ask.reset:  # demo only: lets the same order be tried again
-        shop.reset(ask.order_id)
     fail = [p for p in ask.fail_providers if p.replace("-", "").isalnum()]
     events = (f"data: {json.dumps(e, ensure_ascii=False)}\n\n" for e in resolve(client, shop, ask.order_id, ask.complaint, fail))
     return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
+
+@app.post("/api/orders/{order_id}/restart", dependencies=[Depends(allowed)])
+def restart(order_id: str):
+    if not RESTARTS:
+        raise HTTPException(403, "Orders cannot be started again here.")
+    if not shop.restart(order_id):
+        raise HTTPException(404, "Only the example orders can be started again.")
+    return shop.outcome(order_id)
+
+
+class Close(BaseModel):
+    note: str = Field(min_length=3, max_length=500)
+
+
+@app.post("/api/tickets/{order_id}/close", dependencies=[Depends(allowed)])
+def close(order_id: str, c: Close):
+    if not shop.close_ticket(order_id, c.note):
+        raise HTTPException(404, "There is no open ticket for that order.")
+    return {"ok": True}
+
+
+def tell():
+    """Sends each new ticket to TICKET_WEBHOOK, and keeps trying until it is taken."""
+    while True:
+        time.sleep(5)
+        try:
+            for t in shop.all("SELECT order_id, summary, at FROM tickets WHERE told = 0 AND closed IS NULL ORDER BY at LIMIT 20"):
+                httpx.post(WEBHOOK, json={"text": f"Refund agent needs a person for order {t['order_id']}: {t['summary']}"}, timeout=5).raise_for_status()
+                with shop.store.change(t["order_id"]) as run:
+                    run("UPDATE tickets SET told = 1 WHERE order_id = ? AND at = ?", (t["order_id"], t["at"]))
+        except Exception as e:  # whatever it is, the next round tries again
+            print("ticket not sent yet:", type(e).__name__, flush=True)
+
+
+if WEBHOOK := os.environ.get("TICKET_WEBHOOK"):
+    threading.Thread(target=tell, daemon=True).start()
 
 app.mount("/static", StaticFiles(directory="web"))

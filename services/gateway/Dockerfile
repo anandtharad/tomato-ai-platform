@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir transformers==5.27.1 onnx==1.18.0 onnxruntime==1.
 COPY models/build.py models/narrow.py ./
 RUN python build.py
 
-FROM golang:1.24-bookworm AS build
+FROM golang:1.25-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

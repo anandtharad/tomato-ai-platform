@@ -32,12 +32,13 @@ import (
 //	         versions of its own prompts
 //
 // CONSOLE_PASSWORD, with the name "admin", always works as an admin. It is how
-// the first person gets in, how scripts and MCP clients call, and the way back
-// if every admin is locked out.
+// the first person gets in, how scripts call, and the way back if every admin is
+// locked out. Assistants cannot use it: they have keys of their own, in keys.go.
 type user struct {
 	ID, Email, Name, Role string
 	TeamID, Team          string // for the team role
 	MustChange            bool
+	Scope                 string // what an assistant's key opens; see keys.go
 }
 
 const (
@@ -69,6 +70,9 @@ func (u user) may(method, path string) bool {
 	first := path
 	if p, rest, ok := strings.Cut(path, "/"); ok && p == "api" {
 		first, _, _ = strings.Cut(rest, "/")
+	}
+	if u.Role == "assistant" {
+		return first == "mcp"
 	}
 	if !slices.Contains(roles, u.Role) {
 		return false
@@ -127,8 +131,15 @@ func (c *Console) isOwner(pw string) bool {
 func (c *Console) identify(r *http.Request) (user, bool) {
 	if r.Header.Get("Authorization") != "" {
 		_, pass, basic := r.BasicAuth()
-		if !basic { // how MCP clients send it
+		if !basic {
 			pass, _ = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		}
+		if r.URL.Path == "/dashboard/mcp" {
+			u, ok := c.assistant(r.Context(), pass)
+			if !ok {
+				time.Sleep(300 * time.Millisecond)
+			}
+			return u, ok
 		}
 		if c.isOwner(pass) {
 			return owner, true
@@ -180,7 +191,11 @@ func (c *Console) guard(next http.Handler) http.Handler {
 		}
 		u, ok := c.identify(r)
 		if !ok {
-			refuse(w, http.StatusUnauthorized, "Sign in to continue.")
+			msg := "Sign in to continue."
+			if r.URL.Path == "/dashboard/mcp" {
+				msg = "This needs an assistant key. An admin can make one in the dashboard, under Assistants."
+			}
+			refuse(w, http.StatusUnauthorized, msg)
 			return
 		}
 		if !u.may(r.Method, r.URL.Path) {
@@ -288,7 +303,7 @@ func (c *Console) authRoutes(mux *http.ServeMux, handle func(string, func(contex
 	handle("GET /dashboard/api/me", func(ctx context.Context, _ *http.Request) (any, error) {
 		u := who(ctx)
 		can := []string{}
-		for _, area := range []string{"people", "teams", "prompts", "runs", "experiments"} {
+		for _, area := range []string{"people", "teams", "prompts", "runs", "experiments", "keys"} {
 			if u.may(http.MethodPost, "/dashboard/api/"+area) {
 				can = append(can, area)
 			}

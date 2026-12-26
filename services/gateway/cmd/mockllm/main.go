@@ -301,7 +301,13 @@ func reply(b obj, p, model, mode string) string {
 		case mode == "badjson_always", mode == "badjson" && !repairing:
 			return `{"decision":5}`
 		}
+		if mode == "badjson_pii" && !repairing {
+			return `{"decision":5,"phone":"9876543210"}`
+		}
 		return `{"decision":"refund"}`
+	}
+	if mode == "names" { // a model can bring up a person nobody mentioned
+		return "Please ask for Rahul Verma, Flat 402, Sai Krupa Apartments, Andheri East."
 	}
 	// "echo" repeats the user's last message, to show what the provider saw.
 	if j, _ := json.Marshal(b["messages"]); strings.Contains(string(j), "ECHO ") {

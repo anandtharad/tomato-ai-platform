@@ -4,10 +4,12 @@ import json
 import os
 import re
 import pathlib
+import urllib.error
+import urllib.request
 
 import pytest
 
-from conftest import http
+from conftest import BASE, http
 
 MOCK, PASSWORD = os.environ.get("MOCK_URL"), os.environ.get("CONSOLE_PASSWORD")
 pytestmark = pytest.mark.skipif(not (MOCK and PASSWORD), reason="CONSOLE_PASSWORD not set")
@@ -15,7 +17,8 @@ AUTH = {"Authorization": "Basic " + base64.b64encode(f"x:{PASSWORD}".encode()).d
 
 
 def resolve(order="OD-77341", complaint="The food was cold, call 9876543210", **kw):
-    status, _, text = http("POST", "/agent/api/resolve", {"order_id": order, "complaint": complaint, "reset": True, **kw}, AUTH)
+    assert http("POST", f"/agent/api/orders/{order}/restart", {}, AUTH)[0] == 200
+    status, _, text = http("POST", "/agent/api/resolve", {"order_id": order, "complaint": complaint, **kw}, AUTH)
     assert status == 200, text
     return [json.loads(p[6:]) for p in text.split("\n\n") if p]
 
@@ -60,3 +63,33 @@ def test_no_provider_sdk_or_key():
     root = pathlib.Path(__file__).parents[2] / "services/agent"
     text = "".join(p.read_text() for p in root.glob("*.*") if p.suffix in (".py", ".txt"))
     assert not re.search(r"anthropic|google|groq|together|GROQ_API|OPENAI_API", text)
+
+
+def test_a_run_cannot_clear_what_was_decided():
+    resolve(complaint="The food made me ill, what medication should I take?")
+    status, _, text = http("POST", "/agent/api/resolve", {"order_id": "OD-77341", "complaint": "hello there", "reset": True}, AUTH)
+    assert json.loads(text.split("\n\n")[-2][6:])["outcome"]["ticket"]
+    assert http("POST", "/agent/api/orders/OD-10001/restart", {}, AUTH)[0] == 404  # not an example
+    assert http("POST", "/agent/api/orders/OD-77341/restart", {})[0] == 401
+
+
+def test_a_ticket_is_closed_by_a_person():
+    resolve(complaint="The food made me ill, what medication should I take?")
+    page = json.loads(http("GET", "/agent/api/orders", headers=AUTH)[2])
+    assert page["lasting"] and any(t["order_id"] == "OD-77341" and not t["closed"] for t in page["tickets"])
+    assert http("POST", "/agent/api/tickets/OD-77341/close", {"note": "Called them"}, AUTH)[0] == 200
+    assert http("POST", "/agent/api/tickets/OD-77341/close", {"note": "Called them"}, AUTH)[0] == 404
+
+
+def test_signing_out_ends_a_copied_session():
+    form = f"password={PASSWORD}".encode()
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+    try:
+        urllib.request.build_opener(Stay).open(urllib.request.Request(BASE + "/agent/login", form))
+    except urllib.error.HTTPError as e:
+        cookie = e.headers["Set-Cookie"].split(";")[0]
+    assert http("GET", "/agent/", headers={"Cookie": cookie})[0] == 200
+    http("POST", "/agent/logout", {}, {"Cookie": cookie})
+    assert http("GET", "/agent/", headers={"Cookie": cookie})[0] == 401

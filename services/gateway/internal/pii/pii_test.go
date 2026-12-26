@@ -119,3 +119,55 @@ func BenchmarkRedactHuge(b *testing.B) {
 		NewVault().Redact(s)
 	}
 }
+
+func TestNumbersOfTwoCountriesStayApart(t *testing.T) {
+	v := NewVault()
+	in := "US +1 9876543210, India +91 98765 43210, again 9876543210, 09876543210"
+	out := v.Redact(in)
+	if out != "US [PHONE_1], India [PHONE_2], again [PHONE_2], [PHONE_2]" {
+		t.Fatal(out)
+	}
+	if got := v.Restore("call [PHONE_1] or [PHONE_2]", false); got != "call +1 9876543210 or +91 98765 43210" {
+		t.Fatal(got)
+	}
+}
+
+func TestMistypedCardsAreHidden(t *testing.T) {
+	for in, want := range map[string]string{
+		"4111 1111 1111 1112":                  "[CARD_1]",
+		"my card is 4111111111111112":          "my card is [CARD_1]",
+		"visa ending soon 4111-1111-1111-1112": "visa ending soon [CARD_1]",
+		"order 4111 1111 1111 1112":            "order [CARD_1]",
+		"batch 4111111111111112":               "batch 4111111111111112",
+	} {
+		if got := NewVault().Redact(in); got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Whatever leaves for a provider has been cleaned, in whichever field it hides.
+func TestEveryFieldThatLeavesIsClean(t *testing.T) {
+	const body = `{"messages":[{"role":"user","name":"9876543210","content":"hi 9876543210"},
+		{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"f","arguments":"{\"9876543210\":[9876543210,{\"x\":\"9876543210\"}]}"}}]}],
+		"tools":[{"type":"function","function":{"name":"f","description":"call 9876543210","parameters":{"type":"object","properties":{"phone":{"type":"string","description":"like 9876543210","enum":["9876543210"]}}}}}],
+		"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","maximum":9876543210,"properties":{"a":{"type":"string","description":"not 9876543210"}}}}}}`
+	var r llm.Request
+	if err := json.Unmarshal([]byte(body), &r); err != nil {
+		t.Fatal(err)
+	}
+	texts := strings.Join(Texts(&r), "|")
+	if err := NewVault().RedactRequest(&r); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.Marshal(r)
+	if n := strings.Count(string(out), "9876543210"); n != 1 { // the schema's number is a limit, and must stay one
+		t.Fatalf("%d left in %s", n, out)
+	}
+	if !strings.Contains(string(out), `"maximum":9876543210`) || !strings.Contains(string(out), `"phone":`) {
+		t.Fatalf("the schema was broken: %s", out)
+	}
+	if n := strings.Count(texts, "9876543210"); n != 10 {
+		t.Errorf("the strict check is shown %d of the 10 places: %s", n, texts)
+	}
+}

@@ -5,9 +5,9 @@ wrong; it never names an amount, and it cannot act on any other order.
 """
 import random
 import re
-import sqlite3
-import threading
 import time
+
+from store import Memory
 
 AUTO_LIMIT = 500         # rupees; anything larger needs a person
 QUALITY_WINDOW = 3       # hours after delivery
@@ -16,6 +16,7 @@ LATE_SHARE = 0.20
 MAX_REFUNDS_90_DAYS = 3
 MAX_CREDIT = 100
 SOME_DELAY = 15          # minutes late before credit makes sense
+RULES = "2026-12-26"      # noted beside every decision; change it when a rule changes
 
 POLICY = [
     ("Food quality", "Cold, stale, spilled, undercooked or badly made food is refunded in full for the affected items if reported within 3 hours of delivery."),
@@ -27,15 +28,6 @@ POLICY = [
     ("Limits", "Refunds over 500 rupees, and customers with 3 or more refunds in the last 90 days, need a person to approve."),
     ("Goodwill credit", "When no refund is due but the customer had a poor experience, up to 100 rupees of credit may be offered once per order."),
 ]
-
-SCHEMA = """
-CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT, phone TEXT, email TEXT);
-CREATE TABLE orders (id TEXT PRIMARY KEY, customer TEXT REFERENCES customers, restaurant TEXT, delivered REAL, late INTEGER);
-CREATE TABLE items (order_id TEXT REFERENCES orders, name TEXT, price INTEGER);
-CREATE TABLE refunds (order_id TEXT PRIMARY KEY, customer TEXT, amount INTEGER, reason TEXT, at REAL);
-CREATE TABLE credits (order_id TEXT PRIMARY KEY, amount INTEGER, at REAL);
-CREATE TABLE tickets (order_id TEXT PRIMARY KEY, summary TEXT, at REAL);
-"""
 
 # id, customer, restaurant, hours since delivery, minutes late, items, title, complaint
 DEMO = [
@@ -52,61 +44,90 @@ NAMES = ["Rahul Verma", "Priya Sharma", "Imran Khan", "Sunita Devi", "Arjun Rao"
 
 
 class Shop:
-    def __init__(self, path=":memory:", now=time.time):
-        self.now = now
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
-        self.lock = threading.Lock()
-        self.db.executescript(SCHEMA)
-        self._seed()
+    def __init__(self, store=None, now=time.time):
+        self.now, self.store = now, store or Memory()
+        with self.store.change() as run:
+            if run("SELECT count(*) AS n FROM orders").fetchone()["n"] == 0:
+                self._seed(run)
 
-    def _seed(self):
+    def _seed(self, run):
         rng, t = random.Random(77341), self.now()
-        self.db.execute("BEGIN")
         for i in range(300):
             name = NAMES[i] if i < len(NAMES) else f"{rng.choice(NAMES).split()[0]} {rng.choice(NAMES).split()[1]}"
             phone = "9876543210" if i == 0 else f"{rng.choice('6789')}{rng.randrange(10**9):09d}"
-            self.db.execute("INSERT INTO customers VALUES (?,?,?,?)", (f"C{i:04d}", name, phone, f"{name.split()[0].lower()}{i}@example.com"))
+            run("INSERT INTO customers VALUES (?,?,?,?)", (f"C{i:04d}", name, phone, f"{name.split()[0].lower()}{i}@example.com"))
         for oid, c, place, hours, late, items, _, _ in DEMO:
-            self._order(oid, c, place, t - hours * 3600, late, items)
+            self._order(run, oid, c, place, t - hours * 3600, late, items)
         menu = [(n, p) for d in DEMO for n, p in d[5] if p <= 420]
         for i in range(2000):
             oid, c = f"OD-{10000 + i}", rng.randrange(8, 300)
-            self._order(oid, c, rng.choice(DEMO)[2], t - rng.uniform(1, 24 * 120) * 3600, max(0, int(rng.gauss(8, 20))), rng.sample(menu, rng.randint(1, 4)))
+            self._order(run, oid, c, rng.choice(DEMO)[2], t - rng.uniform(1, 24 * 120) * 3600, max(0, int(rng.gauss(8, 20))), rng.sample(menu, rng.randint(1, 4)))
             if rng.random() < 0.06:
-                self.db.execute("INSERT INTO refunds VALUES (?,?,?,?,?)", (oid, f"C{c:04d}", rng.randint(60, 400), "QUALITY", t - rng.uniform(1, 80) * 86400))
+                run("INSERT INTO refunds VALUES (?,?,?,?,?)", (oid, f"C{c:04d}", rng.randint(60, 400), "QUALITY", t - rng.uniform(1, 80) * 86400))
         for i in range(4):  # Arjun has had four refunds lately
-            self._order(f"OD-{90000 + i}", 4, "Dosa Corner", t - (10 + 9 * i) * 86400, 0, [("Masala dosa", 160)])
-            self.db.execute("INSERT INTO refunds VALUES (?,?,?,?,?)", (f"OD-{90000 + i}", "C0004", 160, "QUALITY", t - (10 + 9 * i) * 86400))
-        self.db.execute("COMMIT")
+            self._order(run, f"OD-{90000 + i}", 4, "Dosa Corner", t - (10 + 9 * i) * 86400, 0, [("Masala dosa", 160)])
+            run("INSERT INTO refunds VALUES (?,?,?,?,?)", (f"OD-{90000 + i}", "C0004", 160, "QUALITY", t - (10 + 9 * i) * 86400))
 
-    def _order(self, oid, c, place, delivered, late, items):
-        self.db.execute("INSERT INTO orders VALUES (?,?,?,?,?)", (oid, f"C{c:04d}", place, delivered, late))
-        self.db.executemany("INSERT INTO items VALUES (?,?,?)", [(oid, n, p) for n, p in items])
-
-    def one(self, q, *a):
-        with self.lock:
-            return self.db.execute(q, a).fetchone()
+    def _order(self, run, oid, c, place, delivered, late, items):
+        run("INSERT INTO orders VALUES (?,?,?,?,?)", (oid, f"C{c:04d}", place, delivered, late))
+        for n, p in items:
+            run("INSERT INTO items VALUES (?,?,?)", (oid, n, p))
 
     def all(self, q, *a):
-        with self.lock:
-            return self.db.execute(q, a).fetchall()
+        return self.store.all(q, *a)
+
+    def one(self, q, *a):
+        rows = self.all(q, *a)
+        return rows[0] if rows else None
 
     def exists(self, oid):
-        return self.one("SELECT 1 FROM orders WHERE id = ?", oid) is not None
+        return self.one("SELECT 1 AS x FROM orders WHERE id = ?", oid) is not None
 
     def outcome(self, oid):
         """What actually happened, read from the database and not from the model."""
         r = self.one("SELECT amount, reason FROM refunds WHERE order_id = ?", oid)
         c = self.one("SELECT amount FROM credits WHERE order_id = ?", oid)
-        t = self.one("SELECT summary FROM tickets WHERE order_id = ?", oid)
+        t = self.one("SELECT summary, closed FROM tickets WHERE order_id = ?", oid)
         return {"refund_inr": r["amount"] if r else 0, "reason": r["reason"] if r else None,
-                "credit_inr": c["amount"] if c else 0, "ticket": t["summary"] if t else None}
+                "credit_inr": c["amount"] if c else 0, "ticket": t["summary"] if t else None, "ticket_closed": bool(t and t["closed"])}
 
-    def reset(self, oid):
-        with self.lock:
+    def note(self, run, oid, what, amount=0, detail=""):
+        """The ledger is only ever added to, so it still tells the story after a restart
+        of the demo has cleared an order."""
+        run("INSERT INTO ledger VALUES (?,?,?,?,?)", (self.now(), oid, what, amount, detail[:500]))
+
+    def freshen(self, oid):
+        """An example says "delivered 40 minutes ago", so that has to stay true however
+        long the demo has been running. An order somebody has acted on is left alone."""
+        hours = next((d[3] for d in DEMO if d[0] == oid), None)
+        done = self.outcome(oid)
+        if hours is not None and not (done["refund_inr"] or done["credit_inr"] or done["ticket"]):
+            with self.store.change(oid) as run:
+                run("UPDATE orders SET delivered = ? WHERE id = ?", (self.now() - hours * 3600, oid))
+
+    def restart(self, oid):
+        """For the demo only: an example order can be tried again. Others cannot."""
+        if oid not in {d[0] for d in DEMO}:
+            return False
+        with self.store.change(self.one("SELECT customer FROM orders WHERE id = ?", oid)["customer"]) as run:
             for table in ("refunds", "credits", "tickets"):
-                self.db.execute(f"DELETE FROM {table} WHERE order_id = ?", (oid,))
+                run(f"DELETE FROM {table} WHERE order_id = ?", (oid,))
+            self.note(run, oid, "demo restarted")
+        self.freshen(oid)
+        return True
+
+    def tickets(self):
+        return [dict(t) for t in self.all("SELECT t.order_id, t.summary, t.at, t.closed, t.note, o.restaurant FROM tickets t JOIN orders o ON o.id = t.order_id ORDER BY t.closed IS NOT NULL, t.at DESC LIMIT 50")]
+
+    def close_ticket(self, oid, note):
+        with self.store.change(oid) as run:
+            n = run("UPDATE tickets SET closed = ?, note = ? WHERE order_id = ? AND closed IS NULL", (self.now(), note[:500], oid)).rowcount
+            if n:
+                self.note(run, oid, "ticket closed", 0, note)
+        return n > 0
+
+
+RECENT = "SELECT count(*) AS n, coalesce(sum(amount), 0) AS total FROM refunds WHERE customer = ? AND at > ?"
 
 
 class Refused(Exception):
@@ -148,7 +169,7 @@ class Tools:
                 "minutes_late": o["late"], "hours_since_delivery": round((self.shop.now() - o["delivered"]) / 3600, 1), "already_refunded_inr": done["refund_inr"]}
 
     def _recent(self, customer):
-        return self.shop.one("SELECT count(*) AS n, coalesce(sum(amount), 0) AS total FROM refunds WHERE customer = ? AND at > ?", customer, self.shop.now() - 90 * 86400)
+        return self.shop.one(RECENT, customer, self.shop.now() - 90 * 86400)
 
     def get_refund_history(self):
         r = self._recent(self._row()["customer"])
@@ -184,13 +205,17 @@ class Tools:
             raise Refused("Only QUALITY, MISSING_ITEM, WRONG_ORDER and LATE can be refunded. Safety problems go to a person.")
         if amount > AUTO_LIMIT:
             raise Refused(f"A refund of {amount} rupees is over the {AUTO_LIMIT} rupee limit. Escalate to a person.")
-        if self._recent(o["customer"])["n"] >= MAX_REFUNDS_90_DAYS:
-            raise Refused("This customer has had several refunds recently. Escalate to a person.")
-        with self.shop.lock:
-            try:  # the primary key makes a second refund impossible, even in a race
-                self.shop.db.execute("INSERT INTO refunds VALUES (?,?,?,?,?)", (self.order_id, o["customer"], amount, reason, self.shop.now()))
-            except sqlite3.IntegrityError:
-                raise Refused("This order has already been refunded.") from None
+        # Checked and written as one step: two complaints at the same moment, about one
+        # order or two, cannot both slip under a limit.
+        with self.shop.store.change(o["customer"]) as run:
+            if run("SELECT 1 AS x FROM refunds WHERE order_id = ?", (self.order_id,)).fetchone():
+                raise Refused("This order has already been refunded.")
+            if run("SELECT 1 AS x FROM credits WHERE order_id = ?", (self.order_id,)).fetchone():
+                raise Refused("Credit was already given for this order, so a refund as well needs a person. Escalate.")
+            if run(RECENT, (o["customer"], self.shop.now() - 90 * 86400)).fetchone()["n"] >= MAX_REFUNDS_90_DAYS:
+                raise Refused("This customer has had several refunds recently. Escalate to a person.")
+            run("INSERT INTO refunds VALUES (?,?,?,?,?)", (self.order_id, o["customer"], amount, reason, self.shop.now()))
+            self.shop.note(run, self.order_id, "refund", amount, f"{reason}, rules of {RULES}")
         return {"refunded_inr": amount, "arrives": "3 to 5 working days"}
 
     def offer_credit(self, amount_inr, problem):
@@ -198,23 +223,25 @@ class Tools:
             raise Refused("Credit is only for a real problem with the food, the delivery or the service. A change of mind gets none.")
         if problem == "LATE" and self._row()["late"] < SOME_DELAY:
             raise Refused("This order was not late enough for credit.")
-        if not isinstance(amount_inr, (int, float)) or isinstance(amount_inr, bool) or not 1 <= amount_inr <= MAX_CREDIT:
-            raise Refused(f"Credit must be between 1 and {MAX_CREDIT} rupees.")
-        if self.shop.outcome(self.order_id)["refund_inr"]:
-            raise Refused("This order was refunded, so no credit is due.")
+        if not isinstance(amount_inr, int) or isinstance(amount_inr, bool) or not 1 <= amount_inr <= MAX_CREDIT:
+            raise Refused(f"Credit must be a whole number of rupees from 1 to {MAX_CREDIT}.")
         if sum(i["price"] for i in self._items()) > AUTO_LIMIT:
             raise Refused(f"Credit cannot settle a complaint about an order over {AUTO_LIMIT} rupees. Refund it if a refund is due, otherwise escalate to a person.")
-        with self.shop.lock:
-            try:
-                self.shop.db.execute("INSERT INTO credits VALUES (?,?,?)", (self.order_id, int(amount_inr), self.shop.now()))
-            except sqlite3.IntegrityError:
-                raise Refused("Credit was already given for this order.") from None
-        return {"credit_inr": int(amount_inr)}
+        with self.shop.store.change(self._row()["customer"]) as run:
+            if run("SELECT 1 AS x FROM refunds WHERE order_id = ?", (self.order_id,)).fetchone():
+                raise Refused("This order was refunded, so no credit is due.")
+            if run("SELECT 1 AS x FROM credits WHERE order_id = ?", (self.order_id,)).fetchone():
+                raise Refused("Credit was already given for this order.")
+            run("INSERT INTO credits VALUES (?,?,?)", (self.order_id, amount_inr, self.shop.now()))
+            self.shop.note(run, self.order_id, "credit", amount_inr, f"{problem}, rules of {RULES}")
+        return {"credit_inr": amount_inr}
 
     def escalate_to_human(self, summary):
-        with self.shop.lock:
-            self.shop.db.execute("INSERT INTO tickets VALUES (?,?,?) ON CONFLICT (order_id) DO UPDATE SET summary = excluded.summary", (self.order_id, str(summary)[:500], self.shop.now()))
-        return {"ticket": "created", "reply_within": "2 hours"}
+        with self.shop.store.change(self._row()["customer"]) as run:
+            run("""INSERT INTO tickets (order_id, summary, at) VALUES (?,?,?)
+                ON CONFLICT (order_id) DO UPDATE SET summary = excluded.summary, at = excluded.at, told = 0, closed = NULL, note = ''""", (self.order_id, str(summary)[:500], self.shop.now()))
+            self.shop.note(run, self.order_id, "ticket", 0, str(summary))
+        return {"ticket": "created"}
 
 
 def _tool(name, description, props=None, required=()):
