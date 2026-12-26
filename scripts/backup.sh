@@ -6,16 +6,13 @@
 #
 # Set BACKUP_PASSPHRASE to encrypt the file. Without it, keep the file somewhere private:
 # it holds prompts and replies, though with personal data already replaced.
-# Needs Docker, or pg_dump of version 16 or later.
+# Needs Docker.
 set -eu
 : "${DATABASE_URL:?set DATABASE_URL}"
 file=${1:-tomato-$(date -u +%Y%m%d-%H%M).dump}
 umask 077
-if command -v pg_dump >/dev/null && [ "$(pg_dump --version | grep -oE '[0-9]+' | head -1)" -ge 16 ]; then
-  dump() { pg_dump -Fc --no-owner "$DATABASE_URL"; }
-else
-  dump() { docker run --rm --network host -e DATABASE_URL postgres:16-alpine sh -c 'pg_dump -Fc --no-owner "$DATABASE_URL"'; }
-fi
+. "$(dirname "$0")/pg.sh"
+dump() { pg 'pg_dump -Fc --no-owner "$DATABASE_URL"'; }
 if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
   file=$file.enc
   dump > "$file.part.plain"

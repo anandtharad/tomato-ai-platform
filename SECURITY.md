@@ -15,7 +15,7 @@ Please report a problem privately, through **Security → Report a vulnerability
 | Crowding others out | one team may hold half the places; unknown keys cause at most 20 database reads a second; bodies are limited to 20 MB and 30 seconds |
 | Personal data at providers or in records | replaced before anything leaves, in every field. Strict mode also hides names, and refuses to send if it cannot check |
 | A customer talking the refund agent into money | the model cannot name an amount or another order; code decides, in one transaction |
-| Vulnerable dependencies | `govulncheck` and `pip-audit` on every change, weekly updates by Dependabot, model files and their checksums pinned |
+| Vulnerable dependencies | `govulncheck` and `pip-audit` on every change, security fixes proposed by Dependabot, model files and their checksums pinned |
 
 ## What is not
 

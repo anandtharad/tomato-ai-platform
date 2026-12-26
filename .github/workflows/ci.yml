@@ -24,6 +24,7 @@ jobs:
         with: {python-version: "3.12"}
       - run: pip install -r tests/conformance/requirements.txt
       - run: make env mock
+        env: {HTTPS_PORT: "8443"}  # the runner may use 443 itself
       - run: curl -sf http://localhost/readyz | grep '"cache":"semantic","cache_indian":true'
       - run: python -m pytest -q -n 4 tests/conformance/test_contract.py tests/conformance/test_cache.py
         env: {BASE_URL: "http://localhost"}
