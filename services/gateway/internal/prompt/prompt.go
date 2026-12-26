@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"tomato/gateway/internal/llm"
 )
@@ -35,7 +36,19 @@ type Prompt struct {
 	Team     string // id of the only team that may use it; empty if shared
 	Versions map[int]*Version
 	Labels   map[string]int
+	Scores   map[int]Scores // by version
 }
+
+// Score is how one model did on a version's test cases.
+type Score struct {
+	Cases, Correct int
+	P50            float64 // ms
+	Cost           int64   // micro-INR for all the cases
+	At             time.Time
+}
+
+// Scores are by model.
+type Scores map[string]Score
 
 var slot = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 

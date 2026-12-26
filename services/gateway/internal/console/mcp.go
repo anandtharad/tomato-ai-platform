@@ -91,7 +91,7 @@ func (c *Console) tools() []tool {
 			}},
 		{Name: "list_prompts", Description: "Every prompt in the registry, which version is live and how often it was used today.", Input: schemaOf(map[string]any{}),
 			run: func(ctx context.Context, _ map[string]any) (any, error) { return c.listPrompts(ctx, nil) }},
-		{Name: "get_prompt", Description: "A prompt's versions, what went live and when, and why.", Input: schemaOf(map[string]any{"name": text("the prompt's name")}, "name"),
+		{Name: "get_prompt", Description: "A prompt's versions, what went live and when and why, and how well each model does it: right answers, errors, speed and cost.", Input: schemaOf(map[string]any{"name": text("the prompt's name")}, "name"),
 			run: func(ctx context.Context, in map[string]any) (any, error) {
 				return call(ctx, c.getPrompt, nil, map[string]string{"slug": str(in, "name")})
 			}},

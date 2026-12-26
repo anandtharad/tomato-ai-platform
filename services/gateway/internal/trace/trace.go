@@ -58,6 +58,7 @@ type Record struct {
 	BreakerSkipped   []string       `json:"breaker_skipped,omitempty"`
 	Chaos            string         `json:"chaos,omitempty"`
 	ConfigVersion    int64          `json:"config_version"`
+	Ranked           string         `json:"ranked,omitempty"` // evals, when they decided the order of models
 	Prompt           string         `json:"prompt,omitempty"` // slug@version (label)
 	PII              map[string]int `json:"pii,omitempty"`
 	SchemaRepaired   bool           `json:"schema_repaired"`

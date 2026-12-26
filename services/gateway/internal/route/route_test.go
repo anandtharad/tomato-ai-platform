@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"tomato/gateway/internal/llm"
+	"tomato/gateway/internal/prompt"
 	"tomato/gateway/internal/provider"
 )
 
@@ -184,7 +185,7 @@ func TestPolicies(t *testing.T) {
 	r := router(t)
 	auto := ask(t, `{"model":"auto","messages":[{"role":"user","content":"hi"}]}`)
 	for policy, want := range map[string]string{"cheapest": "claude-haiku-5-5", "fastest": "openai/gpt-oss-20b", "best": "claude-sonnet-5-6"} {
-		plan := r.Plan(auto, policy)
+		plan, _ := r.Plan(auto, policy, nil)
 		if plan[0].ID != want {
 			t.Errorf("%s picked %s, want %s", policy, plan[0].ID, want)
 		}
@@ -200,11 +201,11 @@ func TestPolicies(t *testing.T) {
 		}
 	}
 	pinned := ask(t, `{"model":"gemini-helium","messages":[{"role":"user","content":"hi"}]}`)
-	if got := r.Plan(pinned, "cheapest")[0].ID; got != "gemini-helium" {
+	if got := first(r.Plan(pinned, "cheapest", nil)).ID; got != "gemini-helium" {
 		t.Errorf("pinned model ignored, got %s", got)
 	}
 	image := ask(t, `{"model":"auto","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/y.png"}}]}]}`)
-	for _, m := range r.Plan(image, "fastest") {
+	for _, m := range all(r.Plan(image, "fastest", nil)) {
 		if !m.Vision {
 			t.Errorf("%s cannot see images", m.ID)
 		}
@@ -214,11 +215,76 @@ func TestPolicies(t *testing.T) {
 func TestFastestFollowsMeasurements(t *testing.T) {
 	r := router(t)
 	auto := ask(t, `{"model":"auto","messages":[{"role":"user","content":"hi"}]}`)
-	first := r.Plan(auto, "fastest")[0]
+	before := first(r.Plan(auto, "fastest", nil))
 	for range 15 {
-		r.ObserveTTFT(first, 9*time.Second)
+		r.ObserveTTFT(before, 9*time.Second)
 	}
-	if r.Plan(auto, "fastest")[0] == first {
+	if first(r.Plan(auto, "fastest", nil)) == before {
 		t.Fatal("a slow model kept first place")
+	}
+}
+
+func all(p []*provider.Model, _ bool) []*provider.Model { return p }
+func first(p []*provider.Model, _ bool) *provider.Model { return p[0] }
+
+// What was measured on a prompt decides the order; the policy says what matters.
+func TestPlanUsesWhatWasMeasured(t *testing.T) {
+	for _, k := range []string{"GROQ_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"} {
+		t.Setenv(k, "x")
+	}
+	c, err := provider.Load("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := newClock()
+	r := New(c, clk.now)
+	req := &llm.Request{Model: "auto", Messages: []llm.Message{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
+	score := func(right int, cost int64) prompt.Score {
+		return prompt.Score{Cases: 20, Correct: right, Cost: cost, At: clk.t}
+	}
+	measured := prompt.Scores{
+		"openai/gpt-oss-20b":    score(10, 100), // cheapest by price, and wrong half the time
+		"openai/gpt-oss-120b":   score(18, 300),
+		"gemini-3.1-flash-lite": score(19, 700),
+		"gemini-3.5-flash-lite": score(20, 900),
+	}
+	names := func(policy string, s prompt.Scores) (out []string, by bool) {
+		plan, by := r.Plan(req, policy, s)
+		for _, m := range plan {
+			out = append(out, m.ID)
+		}
+		return out, by
+	}
+	usual, by := names("cheapest", nil)
+	if by || usual[0] != "openai/gpt-oss-20b" {
+		t.Fatalf("with no scores the list price decides: %v", usual)
+	}
+	got, by := names("cheapest", measured)
+	if !by || got[0] != "openai/gpt-oss-120b" || got[1] != "gemini-3.1-flash-lite" {
+		t.Errorf("cheapest per right answer among the good ones, then another provider: %v", got)
+	}
+	if n := len(got); got[n-1] != "nvidia/nemotron-3.5-super-vl:free" || got[n-2] != "openai/gpt-oss-20b" {
+		t.Errorf("a model known to do it badly comes after the untested, and the free backup is last: %v", got)
+	}
+	if len(got) != len(usual) {
+		t.Errorf("no model may be lost: %v", got)
+	}
+	if got, _ := names("best", measured); got[0] != "gemini-3.5-flash-lite" || got[1] != "openai/gpt-oss-120b" {
+		t.Errorf("best: %v", got)
+	}
+	if got, _ := names("fastest", measured); got[0] != "openai/gpt-oss-120b" {
+		t.Errorf("fastest of the good ones: %v", got)
+	}
+	thin := prompt.Scores{"gemini-3.5-flash-lite": {Cases: 19, Correct: 19, At: clk.t}, "gemini-helium": {Cases: 50, Correct: 50, At: clk.t.Add(-31 * 24 * time.Hour)}}
+	if got, by := names("cheapest", thin); by || got[0] != usual[0] {
+		t.Errorf("few cases or an old test decide nothing: %v", got)
+	}
+	none := prompt.Scores{"openai/gpt-oss-20b": score(0, 10)}
+	if got, _ := names("cheapest", none); got[0] == "openai/gpt-oss-20b" {
+		t.Errorf("a model that got nothing right must not come first: %v", got)
+	}
+	req.Model = "openai/gpt-oss-20b"
+	if got, _ := names("cheapest", measured); got[0] != req.Model || got[1] != "openai/gpt-oss-120b" {
+		t.Errorf("a named model still comes first, and the scores choose its stand-ins: %v", got)
 	}
 }

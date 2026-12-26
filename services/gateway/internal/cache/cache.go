@@ -41,7 +41,7 @@ const (
 
 	// How long a request may wait to learn whether two questions are the same. A
 	// hit saves far more than a quiet gateway spends on this; a busy one moves on.
-	quietLimit = 250 * time.Millisecond
+	quietLimit = 500 * time.Millisecond // a repeat found saves a call that takes longer
 	busyLimit  = 30 * time.Millisecond
 	idBytes    = 16
 	freshFor   = 50 * time.Millisecond // how often a busy scope asks Redis what is new
@@ -389,4 +389,30 @@ func (c *Cache) Keep(ctx context.Context, q Query, a Answer, ttl time.Duration) 
 func (c *Cache) models() *pace {
 	c.paced.Do(func() { c.pace = newPace(cpu.Allowed(), cpu.Threads()) })
 	return c.pace
+}
+
+// KeepWarm uses the question models now and then. Their weights are read from disk as
+// needed, and after a quiet spell a small host takes them out of memory: the first
+// question then took longer than anybody would wait, and was missed.
+func (c *Cache) KeepWarm(ctx context.Context, every time.Duration) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		done, ok := c.models().start(true)
+		if !ok {
+			continue // in use, so warm already
+		}
+		if c.Models != nil {
+			_, _ = c.Models.Same("How do I cancel an order?", "How can I cancel my order?", 0)
+		}
+		done()
+		if c.Remote != nil {
+			rctx, cancel := context.WithTimeout(ctx, remoteLimit)
+			_, _ = c.Remote.embed(rctx, "मेरा ऑर्डर कैसे रद्द करूँ?")
+			cancel()
+		}
+	}
 }

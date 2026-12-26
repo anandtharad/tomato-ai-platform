@@ -143,10 +143,19 @@ func (c *Console) execute(ctx context.Context, r *run) {
 	}
 	if _, err := c.Pool.Exec(ctx, "UPDATE eval_runs SET status = $2, error = $3, summary = $4, finished_at = now() WHERE id = $1 AND status = 'running' AND lease = $5::uuid", r.ID, status, msg, sum, r.Lease); err != nil {
 		slog.Error("eval run not finalised", "run", r.ID, "err", err)
+		return
+	}
+	if status == "done" {
+		if err := c.keepScores(ctx, r.ID); err != nil {
+			slog.Error("eval scores not kept", "run", r.ID, "err", err)
+		}
 	}
 }
 
 func (c *Console) answerAll(ctx context.Context, r *run) error {
+	if _, err := c.reuse(ctx, r); err != nil {
+		return err
+	}
 	have := map[spot]bool{}
 	old, err := c.results(ctx, r.ID)
 	if err != nil {
@@ -218,7 +227,10 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 	return context.Cause(ctx)
 }
 
-const maxTries = 6
+const (
+	maxTries = 6
+	badJSON  = "(reply never matched the schema)"
+)
 
 func (c *Console) answer(ctx context.Context, token, slug string, version int, model string, item Item) result {
 	body, err := json.Marshal(map[string]any{"model": model, "messages": []any{}, "tomato": map[string]any{
@@ -254,6 +266,7 @@ func (c *Console) ask(ctx context.Context, token string, body []byte) (out resul
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	start := time.Now()
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return result{Error: "the gateway did not answer"}, 2 * time.Second
@@ -284,7 +297,8 @@ func (c *Console) ask(ctx context.Context, token string, body []byte) (out resul
 		switch {
 		case v.Error.Code == "schema_validation_failed":
 			// The model's own mistake: a wrong answer, not an outage.
-			return result{Output: "(reply never matched the schema)", RequestID: out.RequestID}, 0
+			cost, _ := strconv.ParseFloat(resp.Header.Get("X-Tomato-Cost-Inr"), 64)
+			return result{Output: badJSON, RequestID: out.RequestID, LatencyMs: int(time.Since(start).Milliseconds()), CostMicro: int64(math.Round(cost * 1e6))}, 0
 		case v.Error.Code == "budget_exceeded" || resp.StatusCode == 400 || resp.StatusCode == 401 || resp.StatusCode == 403:
 			return out, 0
 		}

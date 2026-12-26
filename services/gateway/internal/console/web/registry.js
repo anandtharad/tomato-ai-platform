@@ -23,9 +23,10 @@ async function prompts() {
 }
 async function save(slug, v) {
   if (!slug) throw new Error("Give the prompt a name.");
-  await get(`prompts/${encodeURIComponent(slug)}/versions`, { body: v });
+  const saved = await get(`prompts/${encodeURIComponent(slug)}/versions`, { body: v });
   closeForm();
   if (location.hash === "#prompt-" + slug) await refresh(); else location.hash = "prompt-" + slug;
+  $("fresh").textContent = saved.run ? `Version ${saved.version} saved. It is being tested; see Evals.` : `Version ${saved.version} saved. ${saved.not_tested}`;
 }
 
 const SLOT = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
@@ -80,8 +81,21 @@ async function promptPage(slug) {
     el("td", { class: "wrap" }, m.reason), el("td", {}, m.run_id ? el("a", { href: "#run-" + m.run_id }, "Eval") : m.forced ? "None, by choice" : "–"))), "No changes yet.");
   const handed = el("table");
   table(handed, [["When"], ["Who"], ["Change"]], p.handovers.map((h) => el("tr", {}, el("td", {}, day(h.at)), el("td", {}, h.who || "–"), el("td", {}, `${h.from_team || "Every team"} → ${h.to_team || "every team"}`))), "");
+  const sets = can("prompts") ? await get("datasets") : [], from = p.scores.dataset, latest = p.versions[0].version;
+  const grid = (version) => {
+    const mine = p.scores.rows.filter((s) => s.version === version), t = el("table"), top = Math.max(...mine.map((s) => s.correct / (s.cases || 1)));
+    table(t, [["Model"], ["Right"], ["Broken JSON", 1], ["No answer", 1], ["Typical time", 1], ["Cost per 1,000", 1], ["Cost per right answer", 1], ["Tested"]], [...mine.map((s) => { const part = s.correct / (s.cases || 1), use = s.cases >= 20 && !s.old && s.correct && part >= top - 0.1; return el("tr", {}, el("td", {}, el("b", {}, s.model), el("small", {}, s.old ? "Too long ago to use" : s.cases < 20 ? "Too few cases to use" : use ? "Tried first" : "Tried last")),
+      el("td", {}, el("div", { class: "bar" }, el("span", { style: `width:${Math.round(100 * part)}px` }), pct(s.correct, s.cases))), num(s.bad_json || "–"), num(s.no_answer || "–"), num(ms(s.p50_ms)), num(s.cases ? rupees((1000 * s.cost) / s.cases) : "–"), num(s.correct ? rupees(s.cost / s.correct) : "–"), el("td", {}, el("a", { href: "#run-" + s.run_id }, day(s.measured_at)))); }),
+      ...p.scores.served.filter((m) => !mine.some((s) => s.model === m)).map((m) => el("tr", {}, el("td", {}, el("b", {}, m)), el("td", { class: "muted", colspan: "7" }, "Not tested yet. Tried after the good ones, in the usual order.")))], "No gateway is reporting.");
+    return el("div", { class: "scroll" }, t);
+  };
+  const pick = el("select", { "aria-label": "Test cases", onchange: async () => { await get(`prompts/${encodeURIComponent(slug)}/tests`, { method: "PUT", body: { dataset: pick.value } }); await refresh(); } }, el("option", { value: "" }, "Do not test by itself"), sets.map((s) => el("option", { value: s.name }, `${s.name} (${s.size} cases)`)));
+  pick.value = from || "";
+  const fit = el("section", {}, el("h2", {}, "Which model does this best"), el("p", { class: "sub" }, `Requests with this prompt go first to the models within 10 points of the best. Among those the team's policy decides: cheapest means the lowest cost per right answer.${from ? " Each new version is tested against the live one on two models, within a daily limit." : ""}`),
+    can("prompts") ? el("div", { class: "row" }, el("label", {}, "Test cases ", pick), from && live ? act("Test every model", async () => { const cases = sets.find((s) => s.name === from)?.size || 0, n = cases * p.scores.served.length; if (confirm(`That makes ${n} model calls, ${cases} for each model. They count against the free quotas. Go ahead?`)) location.hash = "run-" + (await get(`prompts/${encodeURIComponent(slug)}/score`, { body: {} })).id; }) : null) : null,
+    live ? grid(live) : null, latest !== live && p.scores.rows.some((s) => s.version === latest) ? [el("p", { class: "sub" }, `Version ${latest}, not live yet`), grid(latest)] : null);
   $("prompt").replaceChildren(el("a", { href: "#prompts", class: "back" }, "← All prompts"),
-    head(slug, `${live ? `Version ${live} is live` : "No version is live"}, for ${p.team ? p.team + " only" : "every team"}.`, only("prompts", () => act("Who may use it", () => ownerForm(slug, p.team))), !(can("prompts") || (can("own prompts") && p.team === me.team)) ? null : act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main")), ...versions,
+    head(slug, `${live ? `Version ${live} is live` : "No version is live"}, for ${p.team ? p.team + " only" : "every team"}.`, only("prompts", () => act("Who may use it", () => ownerForm(slug, p.team))), !(can("prompts") || (can("own prompts") && p.team === me.team)) ? null : act("New version", () => openForm("New version", "Starts from the latest version. Saving does not make it live.", editor(p.versions[0], (v) => save(slug, v))), "main")), fit, ...versions,
     el("section", {}, el("h2", {}, "What went live, and when"), el("div", { class: "scroll" }, moves)),
     ...(p.handovers.length ? [el("section", {}, el("h2", {}, "Who could use it"), el("div", { class: "scroll" }, handed))] : []));
 }
@@ -135,7 +149,7 @@ async function runPage(id) {
   clearTimeout(watching);
   const r = await get("runs/" + encodeURIComponent(id)), total = r.items.length * r.versions.length * r.models.length, s = r.summary;
   if (r.status === "queued" || r.status === "running") watching = setTimeout(() => { if (location.hash === "#run-" + id) refresh(true); }, 2000);
-  const parts = [el("a", { href: "#evals", class: "back" }, "← All evals"), el("div", {}, head(`${r.slug}, version ${r.versions.join(" vs ")}`, `${r.dataset} (revision ${r.revision}), ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
+  const parts = [el("a", { href: "#evals", class: "back" }, "← All evals"), el("div", {}, head(`${r.slug}, version ${r.versions.join(" vs ")}`, `${r.automatic ? "Started by itself. " : ""}${r.dataset} (revision ${r.revision}), ${r.items.length} cases on ${r.models.join(" and ")}. ${r.results.length} of ${total} calls done.${r.error ? " " + r.error : ""}`, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1])),
     r.status === "queued" || r.status === "running" ? el("div", { class: "row" }, el("span", { class: "meter wide" }, el("span", { style: `width:${(100 * r.results.length) / total}%` })), !can("runs") ? null : act("Cancel", async () => { await get(`runs/${id}/cancel`, { body: {} }); await refresh(true); })) : null)];
   if (s) {
     const best = Math.max(...s.cells.map((c) => c.accuracy)), t = el("table");

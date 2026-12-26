@@ -39,7 +39,7 @@ In December 2026 a static audit of this repository listed leads to verify. Each 
 | EVAL-04 | "Chance it is better" is not that | True | Fixed: reworded, 20 cases at least, stricter when several are tried |
 | EVAL-05 | Equal but uncertain passes if cheaper | True | Fixed: may cost 5 points of accuracy at worst |
 | EVAL-07 | Answers that depend on time | True | Fixed: kept for a minute at most |
-| EVAL-08 | Quality scores are static | True | Documented |
+| EVAL-08 | Quality scores are static | True | Fixed for prompts in the registry: evals decide which model is tried first |
 | EVAL-09, 10 | Reports and tests of the marking | Partly | Dataset revision and marking rules are recorded; more tests |
 | EXP-01 | Two experiments started at once | True | Fixed in the database |
 | EXP-02 | Callers can choose their arm | True, harmless: callers are our own teams | Unchanged |

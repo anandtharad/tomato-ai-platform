@@ -1,0 +1,19 @@
+# Looks at the live site a few times a day. GitHub emails the owner when it fails. It
+# makes no AI calls, so it uses no quota.
+name: live
+on:
+  schedule: [{cron: "23 */3 * * *"}]
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  up:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          G=https://tomato-ai-platform-production-f8ed62e1.up.railway.app
+          A=https://agent-production-03686743.up.railway.app
+          for try in 1 2 3 4 5 6; do # a sleeping service needs a moment
+            if curl -sf -m 30 "$G/readyz" | tee /tmp/r | grep -q '"upstream":"live"' && curl -sf -m 30 "$A/healthz" >/dev/null; then cat /tmp/r; exit 0; fi
+            sleep 20
+          done
+          echo "the live site did not answer"; exit 1

@@ -51,6 +51,7 @@ const (
 )
 
 var (
+	judge   = user{Email: "judge", Name: "Judge", Role: "viewer"} // shared, so it has no password to change
 	owner   = user{Email: "admin", Name: "Platform admin", Role: "admin"}
 	roles   = []string{"admin", "builder", "viewer", "team"}
 	email   = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
@@ -154,14 +155,18 @@ func (c *Console) identify(r *http.Request) (user, bool) {
 	id := sha256.Sum256([]byte(ck.Value))
 	u := user{}
 	var userID *string
-	err = c.Pool.QueryRow(r.Context(), `SELECT s.user_id::text, coalesce(u.email, ''), coalesce(u.name, ''), coalesce(u.role, ''), coalesce(u.team_id::text, ''), coalesce(t.slug, ''), coalesce(u.must_change, false)
+	var demo bool
+	err = c.Pool.QueryRow(r.Context(), `SELECT s.user_id::text, coalesce(u.email, ''), coalesce(u.name, ''), coalesce(u.role, ''), coalesce(u.team_id::text, ''), coalesce(t.slug, ''), coalesce(u.must_change, false), s.demo
 		FROM console_sessions s LEFT JOIN console_users u ON u.id = s.user_id LEFT JOIN teams t ON t.id = u.team_id
-		WHERE s.id = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, id[:]).Scan(&userID, &u.Email, &u.Name, &u.Role, &u.TeamID, &u.Team, &u.MustChange)
+		WHERE s.id = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, id[:]).Scan(&userID, &u.Email, &u.Name, &u.Role, &u.TeamID, &u.Team, &u.MustChange, &demo)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			slog.Error("session lookup", "err", err)
 		}
 		return user{}, false
+	}
+	if demo {
+		return judge, c.Demo != ""
 	}
 	if userID == nil { // signed in with the platform password
 		return owner, true
@@ -251,7 +256,10 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 	}
 	var id *string
 	good := false
-	if name == owner.Email {
+	demo := name == judge.Email && c.Demo != ""
+	if demo {
+		good = subtle.ConstantTimeCompare([]byte(in.Password), []byte(c.Demo)) == 1
+	} else if name == owner.Email {
 		if good = c.isOwner(in.Password); !good {
 			time.Sleep(300 * time.Millisecond)
 		}
@@ -272,7 +280,7 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 	c.Redis.Del(r.Context(), tries)
 	secret := rand.Text() + rand.Text()
 	hashed := sha256.Sum256([]byte(secret))
-	if _, err := c.Pool.Exec(r.Context(), "INSERT INTO console_sessions (id, user_id, expires_at) VALUES ($1, $2::uuid, $3)", hashed[:], id, time.Now().Add(sessionLife)); err != nil {
+	if _, err := c.Pool.Exec(r.Context(), "INSERT INTO console_sessions (id, user_id, expires_at, demo) VALUES ($1, $2::uuid, $3, $4)", hashed[:], id, time.Now().Add(sessionLife), demo); err != nil {
 		reply(w, nil, err)
 		return
 	}
