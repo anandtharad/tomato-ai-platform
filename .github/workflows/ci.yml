@@ -10,7 +10,7 @@ jobs:
       redis: {image: "redis:7.4-alpine", ports: ["6379:6379"]}
     defaults: {run: {working-directory: services/gateway}}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with: {go-version: "1.25", cache-dependency-path: services/gateway/go.sum}
       - run: go vet ./...
@@ -19,7 +19,7 @@ jobs:
   contract:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r tests/conformance/requirements.txt
@@ -39,7 +39,7 @@ jobs:
       postgres: {image: "postgres:16-alpine", env: {POSTGRES_PASSWORD: dev}, ports: ["5432:5432"], options: "--health-cmd pg_isready --health-interval 2s --health-retries 15"}
     defaults: {run: {working-directory: services/agent}}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install pytest -r requirements.txt && python -m pytest -q tests
@@ -48,13 +48,13 @@ jobs:
   topology:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -q -t tomato-together services/gateway && docker build -q --target mockllm -t tomato-mockllm services/gateway
       - run: tests/topology.sh
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: {fetch-depth: 0}
       - uses: actions/setup-go@v5
         with: {go-version: "1.25", check-latest: true, cache-dependency-path: services/gateway/go.sum}
