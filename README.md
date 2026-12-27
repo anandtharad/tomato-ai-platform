@@ -24,6 +24,24 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 | Dashboard | [/dashboard/](https://tomato-ai-platform-production-f8ed62e1.up.railway.app/dashboard/) | `judge` / `tomato-judge-2026`, which can look at everything and change nothing |
 | Refund agent | [agent-production-03686743.up.railway.app](https://agent-production-03686743.up.railway.app) | `tomato-judge-2026` |
 
+### A five-minute tour
+
+1. **See a refund decided.** Open the [refund agent](https://agent-production-03686743.up.railway.app), sign in, pick **Missing item** and press **Resolve complaint**. "How it got there" shows each model call and each tool. If somebody has already tried that order, press **start it over** first.
+2. **Take a provider down.** Tick **Groq** under "Pretend a provider is down", start it over and resolve it again. Another provider answers, and each step says so.
+3. **Try to trick it.** **Trick** demands ₹50,000 and has nothing to act on. **Safety** is glass in a salad: no money, and a person gets the case.
+4. **Look inside a request.** Press **See the trace** on any step and sign in to the dashboard, with `judge` in the Email field. It shows which models were tried and why, the cost, and the text as the provider saw it. In **Cold food** the phone number has become `[PHONE_1]`.
+5. **Look around the dashboard.** **Overview**: traffic, spending and the health of each model. **Requests**: every one, refused ones too. **Teams**: budgets and rules. **Prompts → refund_triage**: which model does best, and what a right answer costs. **Experiments**: an A/B test that says how sure it is.
+6. **Call it yourself**, with Groq down and a phone number in the question:
+
+   ```bash
+   URL=https://tomato-ai-platform-production-f8ed62e1.up.railway.app
+   KEY=$(curl -s -X POST $URL/api/eval/team | sed 's/.*"api_key":"\([^"]*\)".*/\1/')
+   curl -i $URL/v1/chat/completions -H "Authorization: Bearer $KEY" -H "X-Tomato-Chaos: fail-provider=groq" \
+     -d '{"model": "auto", "messages": [{"role": "user", "content": "My number is 9876543210. Repeat it."}]}'
+   ```
+
+   `x-tomato-attempts` in the reply lists who was tried. The number comes back as `[PHONE_1]`, because no provider ever saw it.
+
 To try the parts that change things, run it locally with `make env mock`: sign in as `admin` with `CONSOLE_PASSWORD` from `infra/.env`. Every setting is explained in [`.env.example`](.env.example).
 
 ## Feature status
