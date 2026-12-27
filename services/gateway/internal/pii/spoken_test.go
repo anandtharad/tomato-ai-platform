@@ -106,7 +106,7 @@ func FuzzFind(f *testing.F) {
 
 // A long message must not cost more per letter than a short one.
 func TestLongRunsStayCheap(t *testing.T) {
-	for _, p := range []string{"one ", "nine eight ", "एक ", "twenty ", "double ", "x at gmail dot "} {
+	for _, p := range []string{"one ", "nine eight ", "एक ", "twenty ", "double ", "x at gmail dot ", "98765 4 ", "9 ", "phone 9 8 7 ", "98765 43210 0 "} {
 		took := func(size int) time.Duration {
 			s, best := strings.Repeat(p, size/len(p)), time.Hour
 			for range 2 {

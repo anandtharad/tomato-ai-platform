@@ -159,15 +159,16 @@ func wordRune(r rune) bool {
 	return r|0x20 >= 'a' && r|0x20 <= 'z' || r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r))
 }
 
-// runs calls yield with each unbroken run of number words and digit groups that has
-// at least three words in it.
-func runs(t []byte, yield func([]said)) {
+// runs calls yield with each unbroken run of number words and digit groups that has at
+// least so many words in it, and no group of more than longest digits. Words that only
+// sound like a number count where at least three are asked for.
+func runs(t []byte, least, longest int, yield func([]said)) {
 	var run []said
 	words, rough, times, open := 0, 0, 0, -1 // open: the last item is a "twenty" that a unit may complete
 	from := -1                               // where a "double" that is still waiting for its digit began
 	flush := func() {
 		switch {
-		case words < 3:
+		case words < least || len(run) == 0:
 		case rough == 0 || 2*rough >= words:
 			yield(run)
 		default: // a word that only sounds like a number ends the run: "my sister nine eight…"
@@ -212,7 +213,7 @@ func runs(t []byte, yield func([]said)) {
 			for j < len(t) && digit(t, j) {
 				j++
 			}
-			if j-i > 6 || letter(t, j) {
+			if j-i > longest || letter(t, j) {
 				flush()
 			} else {
 				open = -1
@@ -255,7 +256,7 @@ func runs(t []byte, yield func([]said)) {
 				times, from, open = n, i, -1
 			} else if joins[string(buf)] {
 				open = -1
-			} else if d, ok := sounds[sound(string(buf))]; ok && len(buf) >= 5 && buf[0] < utf8.RuneSelf { // Hindi letters have one spelling
+			} else if d, ok := sounds[sound(string(buf))]; ok && least >= 3 && len(buf) >= 5 && buf[0] < utf8.RuneSelf { // Hindi letters have one spelling
 				add(i, j, d, true)
 				run[len(run)-1].rough = true
 				rough++
@@ -283,7 +284,7 @@ var (
 
 // readAloud finds the numbers in t that were written in words.
 func readAloud(t []byte, found func(kind string, start, end int)) {
-	runs(t, func(run []said) {
+	runs(t, 3, 6, func(run []said) {
 		all := join(run)
 		start, end := run[0].start, run[len(run)-1].end
 		ahead := before(t, start, 80)
@@ -301,6 +302,11 @@ func readAloud(t []byte, found func(kind string, start, end int)) {
 			found(kind, start, end)
 			return
 		}
+		// A digit too many, or too few: said or heard wrongly, and still private.
+		if n := len(all); n >= 9 && n <= 14 && !isAadhaar && phoneCue.Match(ahead) && closes(t, end) {
+			found("PHONE", start, end)
+			return
+		}
 		some := false
 		for i := 0; i < len(run); i++ {
 			if n, kind := numberAt(run[i:], isAadhaar); n > 0 {
@@ -308,7 +314,7 @@ func readAloud(t []byte, found func(kind string, start, end int)) {
 				some, i = true, i+n-1
 			}
 		}
-		switch { // said wrongly, or heard wrongly, and still private
+		switch {
 		case some || len(all) < 9 || len(all) > 14:
 		case isAadhaar:
 			found("AADHAAR", start, end)
@@ -316,6 +322,121 @@ func readAloud(t []byte, found func(kind string, start, end int)) {
 			found("PHONE", start, end)
 		}
 	})
+}
+
+var (
+	// Closer to the number and more certain than phoneCue, for digits that could as well be
+	// marks: "number" alone also counts things.
+	sureCue = regexp.MustCompile(`(?i)(?:phone|mobile|\bmob\b|whatsapp|\bcall\b|\bdial\b|contact|reach me|फोन|फ़ोन|मोबाइल|कॉल|व्हाट्सएप|(?:\b(?:my|mera|meri|dusra|doosra|second|other|another|alternate|new|naya|his|her|their|uska|unka|hamara|our|apna)|मेरा|दूसरा|दुसरा|नया|उसका|उनका|हमारा|अपना)\s+(?:\S+\s+)?(?:number|nambar|no\b\.?|नंबर|नम्बर))[^\d\n]{0,16}$`)
+	closers = regexp.MustCompile(`^(?:\s*$|\s*[\n,;!?)"'|।]|\s*\.(?:\D|$)|\s+(?i:hai|hain|he|h|ho|tha|is|are|was|and|or|aur|ya|par|pe|ko|ka|ki|ke|se|bhi|please|plz|pls|call|contact|whatsapp|thanks?|sir|madam|ji|note|save)(?:[\s,.;!?]|$)|\s+(?:है|हैं|हो|था|और|या|पर|पे|को|का|की|के|से|भी|कृपया|कॉल|जी)(?:[\s,.;!?।]|$))`)
+)
+
+// closes tells whether a number may end at i: nothing after it counts something, as in
+// "call 98765 43210 two times".
+func closes(t []byte, i int) bool { return closers.Match(t[i:min(i+32, len(t))]) }
+
+// readMixed finds phone numbers in an odd mix of digits and words, or in odd groups:
+// "98765 4321 shunya", "9 8 7 6 5 4 3 2 1 0". Rows of marks and amounts look the same, so
+// the text has to say what it is, or hold nothing else.
+func readMixed(t []byte, found func(kind string, start, end int)) {
+	runs(t, 0, 9, func(run []said) {
+		start, end := run[0].start, run[len(run)-1].end
+		if len(run) < 2 || reference.Match(before(t, start, 48)) || aadhaar.Match(before(t, start, 80)) || counting(run) || len(run) == 2 && amounts(t, start, end) {
+			return
+		}
+		words := 0
+		for _, x := range run {
+			if x.word {
+				words++
+			}
+		}
+		ahead := before(t, start, 80)
+		nothingElse := len(bytes.Trim(t[:start], " \n")) == 0 && len(bytes.Trim(t[end:], " \n.!।")) == 0
+		if words == 0 && !(sureCue.Match(ahead) || nothingElse) || words == 0 && !evenly(t, run) || words > 0 && !phoneCue.Match(ahead) && !nothingElse {
+			return
+		}
+		all := join(run)
+		fours := words == 0 && len(run) == 3 && len(run[0].digits) == 4 && len(run[1].digits) == 4 && len(run[2].digits) == 4 // an Aadhaar number
+		if n := len(all); !nothingElse && n >= 9 && n <= 14 && !fours && startsLikeMobile(all) && closes(t, end) {            // a digit too many or too few is still private
+			found("PHONE", start, end)
+			return
+		}
+		for i := 0; i < len(run); i++ {
+			for n := min(len(run), i+12); n > i+1; n-- { // twelve digits at the most
+				if d := join(run[i:n]); len(d) <= 12 && numberKind(d, false) == "PHONE" {
+					found("PHONE", run[i].start, run[n-1].end)
+					i = n - 1
+					break
+				}
+			}
+		}
+	})
+}
+
+func startsLikeMobile(d string) bool {
+	return d[0] >= '6' || len(d) > 1 && d[0] == '0' && d[1] >= '6' // 91 begins with a 9 too
+}
+
+// evenly tells whether groups of digits stand apart as those of one number do: by a space
+// or a dash, or by commas if each is a single digit.
+func evenly(t []byte, run []said) bool {
+	single := true
+	for _, x := range run {
+		single = single && len(x.digits) == 1
+	}
+	for i := 1; i < len(run); i++ {
+		for _, c := range t[run[i-1].end:run[i].start] {
+			if c != ' ' && c != '-' && !(single && c == ',') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// tail returns where a number found at start ends if it has a digit or two too many,
+// written or said: "98765 43210 shunya hai". What is left over is part of it.
+func tail(t []byte, start, end int) int {
+	at, i, n, zeroWord := end, end, 0, false
+	for n < 2 {
+		j := i
+		for j < len(t) && j-i < 3 && (t[j] == ' ' || t[j] == '-') {
+			j++
+		}
+		if j == i || j == len(t) {
+			break
+		}
+		k, digits := j, 0
+		if digit(t, j) {
+			for digit(t, k) {
+				k++
+			}
+			if digits = k - j; letter(t, k) || k < len(t) && (t[k] == ':' || t[k] == '/' || t[k] == '%') {
+				break
+			}
+		} else {
+			for k < len(t) && k-j < 48 {
+				r, w := utf8.DecodeRune(t[k:])
+				if !wordRune(r) {
+					break
+				}
+				k += w
+			}
+			d := numbers[string(plainWord(nil, t[j:k]))]
+			digits, zeroWord = len(d), zeroWord || d == "0"
+		}
+		if digits == 0 || n+digits > 2 {
+			break
+		}
+		n, i = n+digits, k
+		if closes(t, k) {
+			at = k
+		}
+	}
+	if at > end && (zeroWord || phoneCue.Match(before(t, start, 80)) || aadhaar.Match(before(t, start, 80))) {
+		return at
+	}
+	return end
 }
 
 func join(run []said) string {
@@ -378,7 +499,7 @@ func counting(run []said) bool {
 // digitsIn is every digit of a number, whether written or said.
 func digitsIn(s []byte) string {
 	out := onlyDigits(s)
-	runs(s, func(run []said) {
+	runs(s, 0, 20, func(run []said) {
 		out = join(run)
 	})
 	return out

@@ -5,6 +5,7 @@ package pii
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"sort"
 	"unicode/utf8"
 )
@@ -190,12 +191,29 @@ var rules = []rule{
 	}},
 }
 
+var firstPhone = slices.IndexFunc(rules, func(r rule) bool { return r.kind == "PHONE" })
+
 // Find returns the personal data in s, in order and without overlaps.
 func Find(s string) []Span {
 	t, pos := normalise(s)
 	var out []Span
 	hasAt, written := bytes.IndexByte(t, '@') >= 0, enoughDigits(s)
-	for _, r := range rules {
+	take := func(kind string, start, end int) int {
+		if kind == "PHONE" || kind == "AADHAAR" {
+			end = tail(t, start, end)
+			if start > 0 && t[start-1] == '+' {
+				start--
+			}
+		}
+		out = append(out, Span{kind, pos[start], pos[end]})
+		clear(t[start:end])
+		return end
+	}
+	aloud := func(kind string, start, end int) { take(kind, start, end) }
+	for i, r := range rules {
+		if i == firstPhone && written { // before the rules that would take a part of such a number
+			readMixed(t, aloud)
+		}
 		if address := r.kind == "EMAIL" || r.kind == "UPI"; address && !hasAt || !address && !written {
 			continue
 		}
@@ -213,14 +231,8 @@ func Find(s string) []Span {
 				from = a + w
 				continue
 			}
-			out = append(out, Span{r.kind, pos[a], pos[b]})
-			clear(t[a:b])
-			from = b
+			from = take(r.kind, a, b)
 		}
-	}
-	aloud := func(kind string, start, end int) {
-		out = append(out, Span{kind, pos[start], pos[end]})
-		clear(t[start:end])
 	}
 	emailsAloud(t, aloud)
 	readAloud(t, aloud)

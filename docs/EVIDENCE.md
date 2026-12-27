@@ -19,6 +19,19 @@ What changed since commit `d0e1866` (2026-12-27), and how we know it is better. 
 
 We chose the ways of writing, so 100% means these ways are covered, not that every way is.
 
+**Numbers in a random mix.** The table above missed something: a person typed a number with one digit too many, and the last digit stayed in the text. So now 18,000 random numbers are each split in a random way, in figures of two scripts and words of three languages, with nothing chosen by us but the sentence around them ("Mera mobile … hai"). A number counts only if none of it is left:
+
+| 3,000 of each | Before | After |
+|---|---|---|
+| ten digits, with some in words | 79% | 100% |
+| ten digits, in figures only (`98 7654 3 210`) | 7% | 100% |
+| one digit too many | 19% | 100% |
+| a zero too many | 19% | 100% |
+| with a 0 before | 83% | 100% |
+| with 91 before | 86% | 100% |
+
+These need words such as "mobile" or "my number" nearby. Without them a row of digits is left alone, as it may be marks or amounts.
+
 **Ordinary messages must stay as they are.** 28,608 public messages in English, Hindi, Tamil and Bengali, from people who did not know about our rules:
 
 | | Before | After |
