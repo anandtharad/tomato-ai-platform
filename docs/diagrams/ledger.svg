@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+<title id="title">Life of a row in the ledger</title>
+<desc id="desc">A row is open before the call is made. It ends as settled, estimated or released, or waits as unresolved.</desc>
+<style>:root{--bg:#fffdfb;--ink:#1f1613;--soft:#6a5850;--line:#a08d84;--box:#fff;--edge:#d9cac2;--red:#c4271a;--tint:#fdeee9;--go:#2c6b2f;--gotint:#ecf6ea}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1210;--ink:#f6eae5;--soft:#c0aba2;--line:#8f7b72;--box:#261b18;--edge:#4d3d37;--red:#ff8a78;--tint:#3a201b;--go:#8fd08a;--gotint:#1f2f1e}}
+text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;font-size:14px;fill:var(--ink)}.h{font-size:16px;font-weight:650}.s{font-size:13px;fill:var(--soft)}.r{fill:var(--red)}.g{fill:var(--go)}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}.b{font-weight:650}
+.box{fill:var(--box);stroke:var(--edge);stroke-width:1.5}.key{fill:var(--tint);stroke:var(--red);stroke-width:2}.ok{fill:var(--gotint);stroke:var(--go);stroke-width:1.5}.area{fill:none;stroke:var(--edge);stroke-width:1.5}
+.p{fill:none;stroke:var(--red);stroke-width:2.2}.q{fill:none;stroke:var(--line);stroke-width:1.8}.d{stroke-dasharray:6 5}.t{fill:var(--bg)}</style>
+<defs><marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--red)"/></marker><marker id="q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--line)"/></marker></defs>
+<rect width="1120" height="460" rx="14" style="fill:var(--bg)"/>
+<rect x="40" y="180" width="230" height="84" rx="10" class="key"/>
+<text x="56" y="208.0" class="h">open</text>
+<text x="56" y="228.0" class="s">written before the call, with</text>
+<text x="56" y="247.0" class="s">the most that it may cost</text>
+<rect x="640" y="30" width="270" height="66" rx="10" class="ok"/>
+<text x="656" y="58.5" class="h">settled</text>
+<text x="656" y="78.5" class="s">charged what it cost</text>
+<path d="M270 222 L310 222 L310 63 L638 63" class="q" marker-end="url(#q)"/>
+<rect x="361.5" y="42" width="217.0" height="18" class="t"/>
+<text x="470" y="55" class="s" text-anchor="middle">the provider said what it used</text>
+<rect x="640" y="122" width="270" height="66" rx="10" class="ok"/>
+<text x="656" y="150.5" class="h">estimated</text>
+<text x="656" y="170.5" class="s">charged what we counted</text>
+<path d="M270 222 L310 222 L310 155 L638 155" class="q" marker-end="url(#q)"/>
+<rect x="368.4" y="134" width="203.2" height="18" class="t"/>
+<text x="470" y="147" class="s" text-anchor="middle">it answered, but did not say</text>
+<rect x="640" y="214" width="270" height="66" rx="10" class="ok"/>
+<text x="656" y="242.5" class="h">released</text>
+<text x="656" y="262.5" class="s">charged nothing</text>
+<path d="M270 222 L310 222 L310 247 L638 247" class="q" marker-end="url(#q)"/>
+<rect x="368.4" y="226" width="203.2" height="18" class="t"/>
+<text x="470" y="239" class="s" text-anchor="middle">never reached, or it refused</text>
+<rect x="640" y="346" width="270" height="66" rx="10" class="box"/>
+<text x="656" y="374.5" class="h">unresolved</text>
+<text x="656" y="394.5" class="s">listed, with the most it may cost</text>
+<path d="M270 222 L310 222 L310 379 L638 379" class="q" marker-end="url(#q)"/>
+<rect x="313.2" y="358" width="313.6" height="18" class="t"/>
+<text x="470" y="371" class="s" text-anchor="middle">it broke or went silent, or the gateway died</text>
+<path d="M910 392 L1050 392 L1050 63 L912 63" class="q d" marker-end="url(#q)"/>
+<rect x="1010.5" y="137" width="79.0" height="18" class="t"/>
+<text x="1050" y="150" class="s" text-anchor="middle">the answer</text>
+<rect x="1014.0" y="155" width="72.1" height="18" class="t"/>
+<text x="1050" y="168" class="s" text-anchor="middle">came late</text>
+<path d="M910 366 L980 366 L980 247 L912 247" class="q d" marker-end="url(#q)"/>
+<rect x="947.4" y="287" width="65.2" height="18" class="t"/>
+<text x="980" y="300" class="s" text-anchor="middle">a person</text>
+<rect x="944.0" y="305" width="72.1" height="18" class="t"/>
+<text x="980" y="318" class="s" text-anchor="middle">found out</text>
+<text x="40" y="340" class="s">Final states are green. The database</text>
+<text x="40" y="359" class="s">refuses any other step, any change</text>
+<text x="40" y="378" class="s">to what was written at the start,</text>
+<text x="40" y="397" class="s">and any early deletion.</text>
+</svg>

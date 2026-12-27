@@ -36,6 +36,20 @@ def slug():
     return "t_" + uuid.uuid4().hex[:8]
 
 
+def test_the_agents_prompt_is_the_one_for_its_tools():
+    p = api("GET", "prompts/refund_agent")
+    text = json.dumps(p["versions"][0] if p["versions"][0]["version"] == 2 else p["versions"][1])
+    assert p["labels"][0]["version"] == 2 and "lookup_order" in text and "check_refund_eligibility" in text and "get_order " not in text
+    came = next(m for m in p["moves"] if m["to_version"] == 2)
+    assert came["forced"] and came["who"] == "" and "release" in came["reason"]  # on record as made without an eval
+
+
+def test_the_bare_address_leads_to_the_dashboard():
+    status, _, page = http("GET", "/")
+    assert status == 200 and "<html" in page
+    assert http("GET", "/nope")[0] == 404
+
+
 def use(ai, slug, **ref):
     r = ai.chat.completions.with_raw_response.create(model="auto", messages=[], extra_body={"tomato": {"prompt": {"slug": slug, **ref}}})
     return r.headers["x-tomato-prompt"], r.parse().choices[0].message.content

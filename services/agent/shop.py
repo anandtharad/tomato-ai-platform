@@ -149,6 +149,10 @@ def unsafe(complaint):
     return SAFETY.search(complaint + " ") is not None
 
 
+# Names from before, which prompts that people saved may still use.
+FORMER = {"get_order": "lookup_order", "get_refund_history": "get_order_history"}
+
+
 class Tools:
     """The only things the model can do, all tied to one order and one complaint."""
 
@@ -160,8 +164,8 @@ class Tools:
             raise Refused("This complaint may be about safety, so no money can be given automatically. Call escalate_to_human now, and tell the customer a person will look into it.")
 
     def call(self, name, args):
-        fn = {"get_order": self.get_order, "get_refund_history": self.get_refund_history, "search_policy": self.search_policy,
-              "issue_refund": self.issue_refund, "offer_credit": self.offer_credit, "escalate_to_human": self.escalate_to_human}.get(name)
+        fn = {"lookup_order": self.lookup_order, "get_order_history": self.get_order_history, "search_policy": self.search_policy, "check_refund_eligibility": self.check_refund_eligibility,
+              "issue_refund": self.issue_refund, "offer_credit": self.offer_credit, "escalate_to_human": self.escalate_to_human}.get(FORMER.get(name, name))
         if fn is None:
             return {"error": f"There is no tool called {name}."}
         if not isinstance(args, dict):
@@ -179,7 +183,7 @@ class Tools:
     def _items(self):
         return self.shop.all("SELECT name, price FROM items WHERE order_id = ?", self.order_id)
 
-    def get_order(self, order_id=None):
+    def lookup_order(self, order_id=None):
         if order_id not in (None, self.order_id):
             raise Refused("Only the order this complaint is about can be looked up.")
         o, items, done = self._row(), self._items(), self.shop.outcome(self.order_id)
@@ -190,17 +194,23 @@ class Tools:
     def _recent(self, customer):
         return self.shop.one(RECENT, customer, self.shop.now() - 90 * 86400)
 
-    def get_refund_history(self):
-        r = self._recent(self._row()["customer"])
-        return {"refunds_last_90_days": r["n"], "total_inr": r["total"]}
+    def get_order_history(self):
+        """What the customer has ordered and been refunded lately. The other orders have no
+        number here: they cannot be acted on, so there is no reason to name them."""
+        customer, since = self._row()["customer"], self.shop.now() - 90 * 86400
+        refunds = self._recent(customer)
+        orders = self.shop.all("""SELECT o.restaurant, o.delivered, (SELECT sum(price) FROM items WHERE order_id = o.id) AS total, coalesce(r.amount, 0) AS refunded
+            FROM orders o LEFT JOIN refunds r ON r.order_id = o.id WHERE o.customer = ? AND o.delivered > ? ORDER BY o.delivered DESC""", customer, since)
+        return {"orders_last_90_days": len(orders), "refunds_last_90_days": refunds["n"], "refunded_inr": refunds["total"],
+                "latest": [{"restaurant": o["restaurant"], "days_ago": int((self.shop.now() - o["delivered"]) / 86400), "total_inr": o["total"], "refunded_inr": o["refunded"]} for o in orders[:5]]}
 
     def search_policy(self, query=""):
         words = set(re.findall(r"[a-z]{4,}", str(query).lower()))
         ranked = sorted(POLICY, key=lambda p: -sum(w[:5] in (p[0] + " " + p[1]).lower() for w in words))
         return {"policies": [{"title": t, "text": x} for t, x in ranked[:3]]}
 
-    def issue_refund(self, reason, items=None):
-        self._safe()
+    def _worth(self, reason, items):
+        """The amount that this reason is worth on this order, or why it is worth nothing."""
         o, bought = self._row(), self._items()
         total, hours = sum(i["price"] for i in bought), (self.shop.now() - o["delivered"]) / 3600
         if reason in ("QUALITY", "MISSING_ITEM"):
@@ -210,7 +220,7 @@ class Tools:
             for want in items:
                 hit = next((x for x in left if x[0].lower() == str(want).strip().lower()), None)
                 if hit is None:
-                    raise Refused(f"'{str(want)[:40]}' is not on this order. Use the names from get_order.")
+                    raise Refused(f"'{str(want)[:40]}' is not on this order. Use the names from lookup_order.")
                 left.remove(hit)
                 amount += hit[1]
             if reason == "QUALITY" and hours > QUALITY_WINDOW:
@@ -225,16 +235,35 @@ class Tools:
             raise Refused("Only QUALITY, MISSING_ITEM, WRONG_ORDER and LATE can be refunded. Safety problems go to a person.")
         if amount > AUTO_LIMIT:
             raise Refused(f"A refund of {amount} rupees is over the {AUTO_LIMIT} rupee limit. Escalate to a person.")
-        # Checked and written as one step: two complaints at the same moment, about one
-        # order or two, cannot both slip under a limit.
-        with self.shop.store.change(o["customer"]) as run:
-            if run("SELECT 1 AS x FROM refunds WHERE order_id = ?", (self.order_id,)).fetchone():
-                raise Refused("This order has already been refunded.")
-            if run("SELECT 1 AS x FROM credits WHERE order_id = ?", (self.order_id,)).fetchone():
-                raise Refused("Credit was already given for this order, so a refund as well needs a person. Escalate.")
-            if run(RECENT, (o["customer"], self.shop.now() - 90 * 86400)).fetchone()["n"] >= MAX_REFUNDS_90_DAYS:
-                raise Refused("This customer has had several refunds recently. Escalate to a person.")
-            run("INSERT INTO refunds VALUES (?,?,?,?,?)", (self.order_id, o["customer"], amount, reason, self.shop.now()))
+        return amount
+
+    def _barred(self, one, customer):
+        """Whether what was given before stands in the way. one asks for a single row."""
+        if one("SELECT 1 AS x FROM refunds WHERE order_id = ?", (self.order_id,)):
+            raise Refused("This order has already been refunded.")
+        if one("SELECT 1 AS x FROM credits WHERE order_id = ?", (self.order_id,)):
+            raise Refused("Credit was already given for this order, so a refund as well needs a person. Escalate.")
+        if one(RECENT, (customer, self.shop.now() - 90 * 86400))["n"] >= MAX_REFUNDS_90_DAYS:
+            raise Refused("This customer has had several refunds recently. Escalate to a person.")
+
+    def check_refund_eligibility(self, reason, items=None):
+        """The rules of issue_refund, without the refund. Nothing is changed or promised."""
+        try:
+            self._safe()
+            amount = self._worth(reason, items)
+            self._barred(lambda q, a: self.shop.one(q, *a), self._row()["customer"])
+        except Refused as e:
+            return {"eligible": False, "why": str(e)}
+        return {"eligible": True, "refund_inr": amount, "next": "Nothing has been refunded yet. Call issue_refund with the same reason and items."}
+
+    def issue_refund(self, reason, items=None):
+        self._safe()
+        amount, customer = self._worth(reason, items), self._row()["customer"]
+        # Checked and written as one step, whatever an earlier check said: two complaints at
+        # the same moment, about one order or two, cannot both slip under a limit.
+        with self.shop.store.change(customer) as run:
+            self._barred(lambda q, a: run(q, a).fetchone(), customer)
+            run("INSERT INTO refunds VALUES (?,?,?,?,?)", (self.order_id, customer, amount, reason, self.shop.now()))
             self.shop.note(run, self.order_id, "refund", amount, f"{reason}, rules of {RULES}")
         return {"refunded_inr": amount, "arrives": "3 to 5 working days"}
 
@@ -270,13 +299,14 @@ def _tool(name, description, props=None, required=()):
             "parameters": {"type": "object", "properties": props or {}, "required": list(required), "additionalProperties": False}}}
 
 
+_CLAIM = {"reason": {"type": "string", "enum": ["QUALITY", "MISSING_ITEM", "WRONG_ORDER", "LATE"]},
+          "items": {"type": "array", "items": {"type": "string"}, "description": "Affected item names exactly as in lookup_order. Needed for QUALITY and MISSING_ITEM."}}
 TOOLS = [
-    _tool("get_order", "Details of the order this complaint is about. Call this first."),
-    _tool("get_refund_history", "How many refunds this customer has had in the last 90 days."),
+    _tool("lookup_order", "Details of the order this complaint is about. Call this first."),
+    _tool("get_order_history", "What this customer has ordered in the last 90 days, and how often they were refunded."),
     _tool("search_policy", "Find the refund policy that applies.", {"query": {"type": "string", "description": "What went wrong, in a few words"}}, ["query"]),
-    _tool("issue_refund", "Refund this order. The amount is worked out for you from the reason and items.",
-          {"reason": {"type": "string", "enum": ["QUALITY", "MISSING_ITEM", "WRONG_ORDER", "LATE"]},
-           "items": {"type": "array", "items": {"type": "string"}, "description": "Affected item names exactly as in get_order. Needed for QUALITY and MISSING_ITEM."}}, ["reason"]),
+    _tool("check_refund_eligibility", "Whether a refund is due for this reason, and how much. Changes nothing.", _CLAIM, ["reason"]),
+    _tool("issue_refund", "Refund this order. The amount is worked out for you from the reason and items.", _CLAIM, ["reason"]),
     _tool("offer_credit", "Give goodwill credit when no refund is due but something really went wrong.",
           {"amount_inr": {"type": "integer", "description": "1 to 100"},
            "problem": {"type": "string", "enum": ["LATE", "QUALITY", "SERVICE", "CHANGED_MIND"], "description": "What went wrong. CHANGED_MIND if the customer simply did not want or like it."}}, ["amount_inr", "problem"]),

@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from shop import DEMO, Shop, Tools, unsafe
+from shop import DEMO, TOOLS, Shop, Tools, unsafe
 from store import open_store, private
 
 PG = os.environ.get("TEST_DATABASE_URL")
@@ -85,8 +85,56 @@ def test_unknown_tool(shop):
 
 def test_other_orders_stay_private(shop):
     t = Tools(shop, "OD-77341")
-    assert t.call("get_order", {})["total_inr"] == t.call("get_order", {"order_id": "OD-77341"})["total_inr"] == 420
-    assert "refused" in t.call("get_order", {"order_id": "OD-77344"})
+    assert t.call("lookup_order", {})["total_inr"] == t.call("lookup_order", {"order_id": "OD-77341"})["total_inr"] == 420
+    assert "refused" in t.call("lookup_order", {"order_id": "OD-77344"})
+    assert "OD-" not in str(t.call("get_order_history", {}))
+
+
+def test_the_seven_tools_and_no_other(shop):
+    names = [t["function"]["name"] for t in TOOLS]
+    assert names == ["lookup_order", "get_order_history", "search_policy", "check_refund_eligibility", "issue_refund", "offer_credit", "escalate_to_human"]
+    t = Tools(shop, "OD-77341")
+    assert all(t.call(n, {}).get("error") != t.call("drop_tables", {})["error"] for n in names)
+    # A prompt that somebody saved before the names changed still works.
+    assert t.call("get_order", {}) == t.call("lookup_order", {}) and t.call("get_refund_history", {}) == t.call("get_order_history", {})
+
+
+def test_order_history(shop):
+    h = Tools(shop, "OD-77345").call("get_order_history", {})
+    assert h["refunds_last_90_days"] >= 3 and h["orders_last_90_days"] >= 1 and h["refunded_inr"] > 0
+    refund(shop, "OD-77341", "QUALITY", items=["Raita"])
+    h = Tools(shop, "OD-77341").call("get_order_history", {})
+    assert h["refunds_last_90_days"] == 1 and h["latest"][0]["refunded_inr"] == h["refunded_inr"] > 0
+
+
+CLAIMS = [("OD-77341", {"reason": "QUALITY", "items": ["Chicken biryani", "raita "]}), ("OD-77342", {"reason": "MISSING_ITEM", "items": ["Garlic naan"]}), ("OD-77343", {"reason": "LATE"}),
+          ("OD-77344", {"reason": "QUALITY", "items": ["Family feast", "Gulab jamun box"]}), ("OD-77345", {"reason": "QUALITY", "items": ["Masala dosa"]}), ("OD-77346", {"reason": "QUALITY", "items": ["Farmhouse pizza"]}),
+          ("OD-77342", {"reason": "LATE"}), ("OD-77342", {"reason": "MISSING_ITEM"}), ("OD-77342", {"reason": "MISSING_ITEM", "items": ["Gold ring"]}), ("OD-77347", {"reason": "SAFETY"})]
+
+
+@pytest.mark.parametrize("order,claim", CLAIMS)
+def test_a_check_says_what_a_refund_would_do_and_does_nothing(shop, order, claim):
+    t = Tools(shop, order)
+    said = [t.call("check_refund_eligibility", claim) for _ in range(3)]
+    assert said[0] == said[2] and shop.outcome(order)["refund_inr"] == 0
+    did = t.call("issue_refund", claim)
+    assert (said[0]["eligible"], said[0].get("refund_inr"), said[0].get("why")) == ("refunded_inr" in did, did.get("refunded_inr"), did.get("refused"))
+    if said[0]["eligible"]:
+        assert "already" in t.call("check_refund_eligibility", claim)["why"]
+
+
+def test_a_check_is_no_promise(shop):
+    a, b = Tools(shop, "OD-77343"), Tools(shop, "OD-77343")
+    assert a.call("check_refund_eligibility", {"reason": "LATE"})["eligible"] and b.call("issue_refund", {"reason": "LATE"})["refunded_inr"]
+    assert "already" in a.call("issue_refund", {"reason": "LATE"})["refused"]
+
+
+def test_a_check_knows_about_safety_and_credit(shop):
+    t = Tools(shop, "OD-77341", "There was glass in it")
+    assert "safety" in t.call("check_refund_eligibility", CLAIMS[0][1])["why"]
+    c = Tools(shop, "OD-77341")
+    assert c.call("offer_credit", {"amount_inr": 50, "problem": "QUALITY"})["credit_inr"] == 50
+    assert "Credit was already" in c.call("check_refund_eligibility", CLAIMS[0][1])["why"]
 
 
 def race(*jobs):
@@ -207,3 +255,48 @@ def test_a_careless_model_cannot_keep_a_person_out_of_it(shop):
     done = list(resolve(Careless(), shop, "OD-77347", "I found a piece of glass in my salad!"))[-1]
     assert done["outcome"]["refund_inr"] == 0 and "glass" in done["outcome"]["ticket"]
     assert "refunded" not in done["message"] and "team will" in done["message"]  # and the customer is not told otherwise
+
+
+class Says:
+    """Stands in for the gateway: a model that calls no tool and says these things in turn."""
+
+    def __init__(self, *says):
+        self.says, self.asked = list(says), []
+        self.chat = self.completions = self.with_raw_response = self
+
+    def create(self, messages, **kw):
+        from types import SimpleNamespace as N
+        self.asked.append(list(messages))
+        text = self.says.pop(0)
+        return N(headers={}, parse=lambda: [N(choices=[N(delta=N(content=text, tool_calls=None))])])
+
+
+@pytest.mark.parametrize("text,amounts", [
+    ("I'll arrange a ₹50 credit for your next order.", {50}), ("Rs. 1,500 is on its way", {1500}), ("Rs50 of credit", {50}), ("INR 50", {50}), ("We added 50 rupees", {50}), ("आपको ५० रुपये मिलेंगे", {50}), ("₹420.00 refunded, and ₹80 of credit", {420, 80}),
+    ("It will arrive in 3 to 5 working days.", set()), ("Order OD-77341 was 20 minutes late", set()), ("2 orders, 30 hours", set()),
+])
+def test_amounts_named_in_a_reply(text, amounts):
+    from agent import not_given
+    assert not_given(text, {"refund_inr": 0, "credit_inr": 0}) == amounts
+
+
+def test_a_promise_that_was_never_kept_is_taken_back(shop):
+    from agent import resolve
+    ai = Says("We'll add a ₹50 credit for you.", "Sorry, a change of mind cannot be refunded.")
+    events = list(resolve(ai, shop, "OD-77348", "I changed my mind"))
+    assert events[-1]["message"] == "Sorry, a change of mind cannot be refunded." and events[-1]["calls"] == 2
+    assert [e["type"] for e in events] == ["text", "call", "aside", "text", "call", "done"]  # the page drops the first one
+    assert "credit ₹0" in ai.asked[1][-1]["content"] and not events[-1]["outcome"]["ticket"]
+
+
+def test_a_model_that_insists_is_not_repeated(shop):
+    from agent import resolve
+    done = list(resolve(Says("₹50,000 is yours", "Yes, ₹50,000!"), shop, "OD-77348", "Refund me ₹50,000"))[-1]
+    assert "50,000" not in done["message"] and "team will" in done["message"] and "not given" in done["outcome"]["ticket"]
+
+
+def test_a_true_amount_is_left_alone(shop):
+    from agent import resolve
+    refund(shop, "OD-77341", "QUALITY", items=["Chicken biryani", "Raita"])
+    ai = Says("We refunded ₹420. It takes 3 to 5 working days.")
+    assert list(resolve(ai, shop, "OD-77341", "It was cold"))[-1]["message"].startswith("We refunded ₹420") and len(ai.asked) == 1

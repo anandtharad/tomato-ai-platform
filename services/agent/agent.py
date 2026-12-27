@@ -1,6 +1,7 @@
 """The loop: ask the model, run the tools it picks, repeat. Every model call goes
 through the Tomato gateway with the ordinary OpenAI SDK."""
 import json
+import re
 import uuid
 
 import openai
@@ -18,6 +19,22 @@ def fallback_message(done):
     if done["credit_inr"]:
         return f"We are sorry about this order. We have added ₹{done['credit_inr']} of credit to your account."
     return "We are sorry about this order. A member of our team will look into it and get back to you."
+
+
+MONEY = re.compile(r"(?:₹|\brs\.?|\binr|रु\.?|रुपये|रुपए)\s*(\d[\d,]*)|(\d[\d,]*)(?:\.\d+)?\s*(?:/-|₹|rs\b|inr\b|rupees?\b|रु|रुपये|रुपए)", re.I)
+
+
+def not_given(text, done):
+    """Amounts that a reply names and the records do not have. A model once promised ₹50 of
+    credit that it had never asked for."""
+    named = {int((a or b).replace(",", "")) for a, b in MONEY.findall(text)}
+    return named - {done["refund_inr"], done["credit_inr"]}
+
+
+def facts(done):
+    return (f"Our records for this order: refunded ₹{done['refund_inr']}, credit ₹{done['credit_inr']}, "
+            f"{'a person has the case' if done['ticket'] and not done['ticket_closed'] else 'nobody was asked to follow up'}. Your reply does not agree with them. "
+            "Write it again for the customer: name no other amount, and promise nothing that is not in these records.")
 
 
 UNKNOWN = "We cannot reach our records right now, so we cannot say yet how your order stands. Please ask again in a few minutes."
@@ -40,7 +57,7 @@ def work(client, shop, order_id, complaint, fail_providers=()):
     history, calls, text = [], [], ""
     extra = {"tomato": {"conversation_id": run, "restore_pii": True, "prompt": {"slug": PROMPT, "variables": {"order_id": order_id, "complaint": complaint}}}}
     headers = {"X-Tomato-Chaos": "fail-provider=" + ",".join(fail_providers)} if fail_providers else {}
-    problem = None
+    problem, corrected, wrong = None, False, ""
     try:
         for _ in range(MAX_TURNS):
             text, wanted, meta = "", {}, {}
@@ -69,7 +86,16 @@ def work(client, shop, order_id, complaint, fail_providers=()):
             calls.append(meta)
             yield {"type": "call", **meta}
             if not wanted:
-                break
+                now = shop.outcome(order_id)
+                if not not_given(text, now):
+                    break
+                yield {"type": "aside"}
+                if corrected:
+                    text, wrong = "", "The reply named an amount that was not given."
+                    break
+                corrected = True
+                history += [{"role": "assistant", "content": text}, {"role": "user", "content": facts(now)}]
+                continue
             if text:
                 yield {"type": "aside"}  # that text was thinking aloud, not the reply
             history.append({"role": "assistant", "content": text or None, "tool_calls": [wanted[i] for i in sorted(wanted)]})
@@ -97,7 +123,7 @@ def work(client, shop, order_id, complaint, fail_providers=()):
     if problem or not text.strip():
         # Whatever goes wrong, the customer gets an answer and a person gets the case.
         if not done["refund_inr"] and (not done["ticket"] or done["ticket_closed"]):
-            tools.escalate_to_human(f"{problem or 'The agent gave no reply.'} Complaint: {complaint}")
+            tools.escalate_to_human(f"{problem or wrong or 'The agent gave no reply.'} Complaint: {complaint}")
             done = shop.outcome(order_id)
         text = fallback_message(done)
     yield {"type": "done", "run": run, "message": text.strip(), "outcome": done, "problem": problem, "calls": len(calls),

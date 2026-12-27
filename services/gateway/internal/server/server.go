@@ -124,6 +124,9 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Console != nil {
 		mux.Handle("/dashboard/", s.Console)
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/dashboard/", http.StatusFound) // for people who open the bare address
+		})
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, apiErr{404, "invalid_request_error", "not_found", "Unknown route: " + r.Method + " " + r.URL.Path, "", 0})

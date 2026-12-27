@@ -45,6 +45,8 @@ To try the parts that change things, run it locally with `make env mock`: sign i
 | Bonus | A/B routing with live metrics | Live; quality needs apps to send scores; tested with simulated providers only |
 | Bonus | Hindi personal data | Live. Numbers in any Indian script, or said in words (नौ आठ…, nau aath…, अट्ठानवे सतहत्तर…); names in strict mode, not measured on a large Hindi set |
 
+![The system: apps call one gateway, which calls the providers; budgets in Redis, the account of spending in Postgres, the console beside it](docs/diagrams/system.svg)
+
 How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md). How AI was used to build it is in the [AI usage log](#ai-usage-log).
 
 ## What happens to a request
@@ -250,7 +252,19 @@ The cases were written alongside the policy in version 2, so this shows the tool
 
 **The model never decides an amount.** It picks a tool and a reason; code works out the refund from the order and enforces the rules. Tools are tied to one order, refunds over ₹500 or for customers with frequent refunds go to a person, and one order can be refunded or credited once, never both, even when two requests race. A complaint that says "refund ₹50,000" has nothing to act on.
 
-What the page reports comes from the database, not from what the model claims. If the gateway refuses, every provider fails or the model stalls, the customer still gets an answer and a person gets the case.
+| Tool | What it does |
+|---|---|
+| `lookup_order` | what was ordered, when it came, what was already given |
+| `get_order_history` | this customer's orders and refunds in the last 90 days |
+| `search_policy` | the rule that applies |
+| `check_refund_eligibility` | whether a refund is due for a reason, and how much; changes nothing |
+| `issue_refund` | refunds, after checking the same rules again as it writes |
+| `offer_credit` | up to ₹100, once, for a real problem |
+| `escalate_to_human` | opens a case for a person |
+
+![The refund agent: the model picks one of seven tools, code decides the amount and enforces the limits](docs/diagrams/agent.svg)
+
+What the page reports comes from the database, not from what the model claims. A reply that names an amount the database does not have is sent back once to be rewritten; if it is still wrong, the customer gets our own wording and a person gets the case. That check reads amounts, not every kind of promise. If the gateway refuses, every provider fails or the model stalls, the customer still gets an answer and a person gets the case.
 
 Its prompt is `refund_agent` in the registry. All the calls of one run share a conversation, so the dashboard shows the run as a whole. The orders are invented and no money moves. With `AGENT_MODE=production` it refuses to run without a database. With `DATABASE_URL` its records last: refunds, a ledger that is only added to, and the cases waiting for a person, which are closed on the same page. Without it they live in memory. `TICKET_WEBHOOK` sends new cases to a chat.
 

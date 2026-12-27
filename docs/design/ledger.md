@@ -14,16 +14,7 @@
 
 ## Life of a row
 
-```mermaid
-stateDiagram-v2
-  [*] --> open: written before the call, with the most it may cost
-  open --> settled: the provider said what it used
-  open --> estimated: it answered but did not say, so we count the text
-  open --> released: it was never reached, or it refused
-  open --> unresolved: it broke or went silent, or the gateway died
-  unresolved --> settled: the answer turned up late
-  unresolved --> released: a person found out it was not billed
-```
+![Life of a row: open before the call, then settled, estimated or released, or unresolved until somebody knows more](../diagrams/ledger.svg)
 
 `settled`, `estimated` and `released` are final. A trigger in the database refuses any other step, any change to what was written at the start, and any deletion of a row younger than 13 months. So a second settlement of the same call changes nothing, whoever sends it.
 

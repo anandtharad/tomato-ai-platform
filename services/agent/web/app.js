@@ -54,22 +54,24 @@ function tickets() {
   $("desk-title").textContent = open.length ? `Waiting for a person (${open.length})` : "Handed to a person";
 }
 
-const NAMES = { get_order: "Looked up the order", get_refund_history: "Checked past refunds", search_policy: "Read the refund policy", issue_refund: "Asked for a refund", offer_credit: "Offered credit", escalate_to_human: "Handed over to a person" };
+const NAMES = { lookup_order: "Looked up the order", get_order_history: "Checked past orders and refunds", search_policy: "Read the refund policy", check_refund_eligibility: "Checked whether a refund is due", get_order: "Looked up the order", get_refund_history: "Checked past orders and refunds", issue_refund: "Asked for a refund", offer_credit: "Offered credit", escalate_to_human: "Handed over to a person" };
 function result(e) {
   const r = e.result;
   if (r.refused) return el("span", { class: "bad" }, "Refused by the rules: " + r.refused);
   if (r.error) return el("span", { class: "bad" }, r.error);
+  if (r.eligible === false) return el("span", { class: "bad" }, "Not due: " + r.why);
+  if (r.eligible) return el("span", { class: "good" }, `₹${r.refund_inr} is due. Nothing refunded yet`);
   if (r.refunded_inr) return el("span", { class: "good" }, `Refunded ₹${r.refunded_inr}`);
   if (r.credit_inr) return el("span", { class: "good" }, `₹${r.credit_inr} credit added`);
   if (r.policies) return r.policies.map((p) => p.title).join(", ");
   if (r.items) return `${r.items.map((i) => `${i.name} ₹${i.price_inr}`).join(", ")}. ${r.minutes_late} minutes late, delivered ${r.hours_since_delivery} hours ago`;
-  if ("refunds_last_90_days" in r) return `${r.refunds_last_90_days} in the last 90 days`;
+  if ("refunds_last_90_days" in r) return `${r.orders_last_90_days} orders and ${r.refunds_last_90_days} refunds in the last 90 days`;
   return "Done";
 }
 function step(e) {
   if (e.type === "tool") {
     const args = e.args && Object.keys(e.args).length ? el("p", {}, el("code", {}, JSON.stringify(e.args))) : null;
-    return el("li", { class: "tool" }, el("span", {}, "Tool"), el("div", {}, el("p", {}, NAMES[e.name] || e.name), args, el("p", {}, el("small", {}, result(e)))));
+    return el("li", { class: "tool" }, el("span", {}, "Tool"), el("div", {}, el("p", {}, NAMES[e.name] || "Tool", el("small", {}, ` ${e.name}`)), args, el("p", {}, el("small", {}, result(e)))));
   }
   const tries = (e.attempts || "").split(";").filter((a) => !a.endsWith(":ok")).map((a) => { const [p, why] = a.split(":"); return `${brand(p)} ${why === "chaos" ? "down" : why === "timeout" ? "timed out" : why.replace("http_", "error ")}`; });
   const skipped = [...new Set(tries)];

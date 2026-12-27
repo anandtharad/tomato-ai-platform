@@ -83,5 +83,7 @@ What was chosen, over what, and what would be different otherwise. Numbers are m
 | Chosen | Why | Instead of | What the other choice would have meant |
 |---|---|---|---|
 | **The model names a reason; code decides the amount** | it cannot be talked into money | the model naming a sum | "refund me ₹50,000" would have something to act on |
+| **Checking and refunding are two tools** | the model can say what is due before anything happens, and the refund checks again as it writes | one tool that does both | fewer steps, and a refund as the only way to find out |
+| **A reply may name only amounts that are on record** | a model promised ₹50 of credit it had never asked for, in a run with real models | trusting its words | a customer told of money that does not exist |
 | **Code decides what is a safety case** | a model once called glass in a salad a quality problem, and refunded it | trusting the model | illness handled as a refund |
 | **Anything unclear goes to a person** | a wrong refund is worse than a wait | always deciding | faster, and wrong when it matters |

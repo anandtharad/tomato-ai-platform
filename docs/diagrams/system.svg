@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" role="img" aria-labelledby="title desc">
+<title id="title">The system</title>
+<desc id="desc">Apps call one gateway, which calls the providers. Budgets are in Redis, the account of spending in Postgres. The console works beside it.</desc>
+<style>:root{--bg:#fffdfb;--ink:#1f1613;--soft:#6a5850;--line:#a08d84;--box:#fff;--edge:#d9cac2;--red:#c4271a;--tint:#fdeee9;--go:#2c6b2f;--gotint:#ecf6ea}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1210;--ink:#f6eae5;--soft:#c0aba2;--line:#8f7b72;--box:#261b18;--edge:#4d3d37;--red:#ff8a78;--tint:#3a201b;--go:#8fd08a;--gotint:#1f2f1e}}
+text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;font-size:14px;fill:var(--ink)}.h{font-size:16px;font-weight:650}.s{font-size:13px;fill:var(--soft)}.r{fill:var(--red)}.g{fill:var(--go)}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}.b{font-weight:650}
+.box{fill:var(--box);stroke:var(--edge);stroke-width:1.5}.key{fill:var(--tint);stroke:var(--red);stroke-width:2}.ok{fill:var(--gotint);stroke:var(--go);stroke-width:1.5}.area{fill:none;stroke:var(--edge);stroke-width:1.5}
+.p{fill:none;stroke:var(--red);stroke-width:2.2}.q{fill:none;stroke:var(--line);stroke-width:1.8}.d{stroke-dasharray:6 5}.t{fill:var(--bg)}</style>
+<defs><marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--red)"/></marker><marker id="q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--line)"/></marker></defs>
+<rect width="1120" height="700" rx="14" style="fill:var(--bg)"/>
+<rect x="40" y="150" width="220" height="84" rx="10" class="box"/>
+<text x="56" y="178.0" class="h">Product teams</text>
+<text x="56" y="198.0" class="s">any OpenAI SDK,</text>
+<text x="56" y="217.0" class="s">one address and one key</text>
+<rect x="40" y="290" width="220" height="84" rx="10" class="box"/>
+<text x="56" y="318.0" class="h">Refund agent, Python</text>
+<text x="56" y="338.0" class="s">a customer like any other,</text>
+<text x="56" y="357.0" class="s">with no provider key</text>
+<rect x="400" y="36" width="320" height="66" rx="10" class="box"/>
+<text x="416" y="64.5" class="h">Model service, Python</text>
+<text x="416" y="84.5" class="s">names and addresses, Indian languages</text>
+<rect x="400" y="150" width="320" height="224" rx="10" class="key"/>
+<text x="420" y="180" class="h">Gateway, Go</text>
+<text x="420" y="208">1  key and rate</text>
+<text x="420" y="232">2  personal data, blocked topics</text>
+<text x="420" y="256">3  hold the likely cost</text>
+<text x="420" y="280">4  earlier answers</text>
+<text x="420" y="304">5  choose a model, write the call down</text>
+<text x="420" y="328">6  call, and fall back if it fails</text>
+<text x="420" y="352">7  check JSON, reply, settle</text>
+<rect x="880" y="150" width="200" height="44" rx="10" class="box"/>
+<text x="896" y="177.0" class="h">Groq</text>
+<rect x="880" y="206" width="200" height="44" rx="10" class="box"/>
+<text x="896" y="233.0" class="h">Google</text>
+<rect x="880" y="262" width="200" height="44" rx="10" class="box"/>
+<text x="896" y="289.0" class="h">OpenRouter</text>
+<text x="880" y="336" class="s">OpenAI, Anthropic and Together</text>
+<text x="880" y="355" class="s">are built too, and tested</text>
+<text x="880" y="374" class="s">against a simulator only</text>
+<rect x="400" y="466" width="150" height="84" rx="10" class="box"/>
+<text x="416" y="494.0" class="h">Postgres</text>
+<text x="416" y="514.0" class="s">ledger, teams,</text>
+<text x="416" y="533.0" class="s">prompts, records</text>
+<rect x="570" y="466" width="150" height="84" rx="10" class="box"/>
+<text x="586" y="494.0" class="h">Redis</text>
+<text x="586" y="514.0" class="s">budgets, rates,</text>
+<text x="586" y="533.0" class="s">answers, queue</text>
+<rect x="400" y="616" width="320" height="58" rx="10" class="box"/>
+<text x="416" y="640.5" class="h">Console, Go</text>
+<text x="416" y="660.5" class="s">dashboard, evals, alerts, MCP</text>
+<rect x="40" y="616" width="220" height="58" rx="10" class="box"/>
+<text x="56" y="640.5" class="h">People and assistants</text>
+<text x="56" y="660.5" class="s">sign-in with roles</text>
+<path d="M260 192 L398 192" class="p" marker-end="url(#p)"/>
+<rect x="296.4" y="173" width="65.2" height="18" class="t"/>
+<text x="329" y="186" class="s" text-anchor="middle">requests</text>
+<path d="M260 332 L398 332" class="p" marker-end="url(#p)"/>
+<rect x="296.4" y="313" width="65.2" height="18" class="t"/>
+<text x="329" y="326" class="s" text-anchor="middle">requests</text>
+<path d="M560 148 L560 104" class="p" marker-end="url(#p)" marker-start="url(#p)"/>
+<path d="M720 172 L878 172" class="p" marker-end="url(#p)"/>
+<path d="M720 228 L878 228" class="p" marker-end="url(#p)"/>
+<path d="M720 284 L878 284" class="p" marker-end="url(#p)"/>
+<rect x="766.4" y="153" width="65.2" height="18" class="t"/>
+<text x="799" y="166" class="s" text-anchor="middle">streamed</text>
+<path d="M440 374 L440 464" class="p" marker-end="url(#p)"/>
+<rect x="344.2" y="399" width="92.8" height="18" class="t"/>
+<text x="432" y="412" class="s" text-anchor="end">a row before</text>
+<rect x="364.9" y="417" width="72.1" height="18" class="t"/>
+<text x="432" y="430" class="s" text-anchor="end">each call</text>
+<path d="M500 464 L500 376" class="q d" marker-end="url(#q)"/>
+<rect x="467.4" y="411" width="65.2" height="18" class="t"/>
+<text x="500" y="424" class="s" text-anchor="middle">settings</text>
+<path d="M610 374 L610 464" class="p" marker-end="url(#p)" marker-start="url(#p)"/>
+<rect x="580.9" y="411" width="58.3" height="18" class="t"/>
+<text x="610" y="424" class="s" text-anchor="middle">budgets</text>
+<path d="M690 374 L690 464" class="q d" marker-end="url(#q)"/>
+<rect x="660.9" y="411" width="58.3" height="18" class="t"/>
+<text x="690" y="424" class="s" text-anchor="middle">records</text>
+<path d="M645 550 L645 614" class="q d" marker-end="url(#q)"/>
+<rect x="615.9" y="574" width="58.3" height="18" class="t"/>
+<text x="645" y="587" class="s" text-anchor="middle">records</text>
+<path d="M475 614 L475 552" class="q d" marker-end="url(#q)" marker-start="url(#q)"/>
+<rect x="425.1" y="574" width="99.7" height="18" class="t"/>
+<text x="475" y="587" class="s" text-anchor="middle">stores, reads</text>
+<path d="M720 645 L800 645 L800 352 L722 352" class="q d" marker-end="url(#q)"/>
+<rect x="777.8" y="487" width="44.5" height="18" class="t"/>
+<text x="800" y="500" class="s" text-anchor="middle">evals</text>
+<path d="M150 374 L150 508 L398 508" class="q d" marker-end="url(#q)"/>
+<rect x="181.1" y="489" width="161.8" height="18" class="t"/>
+<text x="262" y="502" class="s" text-anchor="middle">its orders and refunds</text>
+<path d="M260 645 L398 645" class="q d" marker-end="url(#q)"/>
+<path d="M880 616 L930 616" class="p" marker-end="url(#p)"/>
+<text x="942" y="621" class="s">on the way of a request</text>
+<path d="M880 646 L930 646" class="q d" marker-end="url(#q)"/>
+<text x="942" y="651" class="s">in the background</text>
+</svg>

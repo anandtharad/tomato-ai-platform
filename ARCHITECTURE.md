@@ -2,27 +2,9 @@
 
 An OpenAI-compatible gateway in front of several AI providers, a control plane beside it, and a refund agent that uses it like any other customer.
 
-```mermaid
-flowchart LR
-  App[Product teams<br/>OpenAI SDK] --> GW
-  Agent[Refund agent<br/>Python] --> GW
-  subgraph Hot path
-    GW[Gateway, Go<br/>keys, privacy, limits,<br/>cache, routing] <--> R[(Redis<br/>budgets, rates,<br/>cache, queue)]
-    GW <--> M[Model service, Python<br/>names, Hindi vectors]
-  end
-  GW --> P1[Groq]
-  GW --> P2[Google]
-  GW --> P3[OpenRouter]
-  GW -. records .-> R
-  R -. stream .-> C[Console, Go<br/>dashboard, evals,<br/>alerts, MCP]
-  C <--> DB[(Postgres<br/>teams, prompts,<br/>ledger,<br/>records, scores)]
-  GW -- a row before each call --> DB
-  DB -. changes, under a second .-> GW
-  C -- evals --> GW
-  People[People and assistants] --> C
-```
+![The system: apps call one gateway, which calls the providers; budgets in Redis, the account of spending in Postgres, the console beside it](docs/diagrams/system.svg)
 
-Solid lines carry requests. Dotted ones happen in the background: if the console stops, requests are still answered. If Postgres stops, teams with a hard budget get only cached answers, because their spending could not be written down.
+Red lines are on the way of a request. Dashed ones happen in the background: if the console stops, requests are still answered. If Postgres stops, teams with a hard budget get only cached answers, because their spending could not be written down.
 
 | Service | Runs as | Why it is separate |
 |---|---|---|
@@ -34,6 +16,8 @@ Solid lines carry requests. Dotted ones happen in the background: if the console
 On Railway the gateway, console and model service share one container, to fit a small plan. Docker Compose runs them apart, with two gateways. Both are tested on every change.
 
 ## One request
+
+![One request: eight steps, where each can end early, and what happens after the last byte](docs/diagrams/request.svg)
 
 1. Check the key, in memory. Refuse at once if its rate is already used up.
 2. Replace personal data. Check blocked topics.
@@ -47,23 +31,7 @@ On Railway the gateway, console and model service share one container, to fit a 
 
 Postgres. The main tables:
 
-```mermaid
-erDiagram
-  teams ||--o{ api_keys : has
-  teams ||--o{ prompt_owners : "may own"
-  teams ||--o{ experiments : "may run"
-  teams ||--o{ console_users : "team members"
-  prompt_versions ||--o{ prompt_labels : "live version"
-  prompt_versions ||--o{ prompt_scores : "how each model does"
-  prompt_tests }o--|| datasets : "tested on"
-  eval_runs ||--o{ eval_results : answers
-  eval_runs }o--|| datasets : "copy of cases"
-  teams { text slug  text policy  bigint budget_micro  bool pii_strict  bool cache_enabled }
-  api_keys { text key_id  bytea secret_hmac  int rpm }
-  prompt_versions { text slug  int version  jsonb body  text who }
-  prompt_scores { text model  int correct  int bad_json  int p50_ms  bigint cost_micro }
-  traces { text request_id  text team  text model  int status  bigint cost_micro  jsonb attempts  text experiment }
-```
+![The main tables in Postgres, in four groups, and the refund agent's own schema](docs/diagrams/data.svg)
 
 - **A prompt version never changes.** `production` is a label that points at one, so going live or back is one row.
 - **Records** (`traces`) are kept for 14 days, their text for 3. `rollups` holds running totals, so the dashboard does not count records.
@@ -72,6 +40,12 @@ erDiagram
 - **Money** is in millionths of a rupee, as whole numbers.
 
 Redis holds what must be fast or shared between gateways: `bud:{team}:month` (spent and held), `day:{platform}:date`, `rl:{team}:key`, `cache:e:` and `cache:q:` (answers and questions, by team), and the stream `stream:traces`. The agent keeps orders, refunds, tickets and a ledger in its own schema, `refund_agent`.
+
+## The refund agent
+
+![The refund agent: the model picks one of seven tools, code decides the amount and enforces the limits, and the page shows what the database says](docs/diagrams/agent.svg)
+
+The model chooses what to do and gives a reason. It has no way to name an amount or another order. `check_refund_eligibility` applies the same rules as `issue_refund` and changes nothing. It is an answer, not a promise: `issue_refund` checks again, in the same transaction that writes the refund.
 
 ## Trade-offs
 

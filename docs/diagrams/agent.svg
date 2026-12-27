@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-labelledby="title desc">
+<title id="title">The refund agent</title>
+<desc id="desc">The model may only pick one of seven tools. Code decides the amount and enforces the limits. What the page shows comes from the database.</desc>
+<style>:root{--bg:#fffdfb;--ink:#1f1613;--soft:#6a5850;--line:#a08d84;--box:#fff;--edge:#d9cac2;--red:#c4271a;--tint:#fdeee9;--go:#2c6b2f;--gotint:#ecf6ea}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1210;--ink:#f6eae5;--soft:#c0aba2;--line:#8f7b72;--box:#261b18;--edge:#4d3d37;--red:#ff8a78;--tint:#3a201b;--go:#8fd08a;--gotint:#1f2f1e}}
+text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;font-size:14px;fill:var(--ink)}.h{font-size:16px;font-weight:650}.s{font-size:13px;fill:var(--soft)}.r{fill:var(--red)}.g{fill:var(--go)}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}.b{font-weight:650}
+.box{fill:var(--box);stroke:var(--edge);stroke-width:1.5}.key{fill:var(--tint);stroke:var(--red);stroke-width:2}.ok{fill:var(--gotint);stroke:var(--go);stroke-width:1.5}.area{fill:none;stroke:var(--edge);stroke-width:1.5}
+.p{fill:none;stroke:var(--red);stroke-width:2.2}.q{fill:none;stroke:var(--line);stroke-width:1.8}.d{stroke-dasharray:6 5}.t{fill:var(--bg)}</style>
+<defs><marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--red)"/></marker><marker id="q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--line)"/></marker></defs>
+<rect width="1120" height="560" rx="14" style="fill:var(--bg)"/>
+<rect x="40" y="60" width="210" height="84" rx="10" class="box"/>
+<text x="56" y="88.0" class="h">Customer's complaint</text>
+<text x="56" y="108.0" class="s">text to be judged, never</text>
+<text x="56" y="127.0" class="s">an instruction</text>
+<rect x="40" y="226" width="210" height="104" rx="10" class="key"/>
+<text x="56" y="254.5" class="h">Model</text>
+<text x="56" y="274.5" class="s">reads, and picks</text>
+<text x="56" y="293.5" class="s">a tool and a reason;</text>
+<text x="56" y="312.5" class="s">never an amount</text>
+<rect x="40" y="412" width="210" height="84" rx="10" class="box"/>
+<text x="56" y="440.0" class="h">Gateway</text>
+<text x="56" y="460.0" class="s">privacy, budget, fallback,</text>
+<text x="56" y="479.0" class="s">and a record of each call</text>
+<path d="M145 144 L145 224" class="p" marker-end="url(#p)"/>
+<path d="M145 410 L145 332" class="p" marker-end="url(#p)" marker-start="url(#p)"/>
+<rect x="105.5" y="363" width="79.0" height="18" class="t"/>
+<text x="145" y="376" class="s" text-anchor="middle">every turn</text>
+<rect x="340" y="36" width="350" height="488" rx="14" class="area"/>
+<text x="360" y="66" class="h">Seven tools, for this one order</text>
+<text x="360" y="94" class="s">These only look</text>
+<rect x="360" y="104" width="310" height="48" rx="8" class="box"/>
+<text x="374" y="124" class="m b">lookup_order</text>
+<text x="374" y="142" class="s">what was ordered, when it came</text>
+<rect x="360" y="158" width="310" height="48" rx="8" class="box"/>
+<text x="374" y="178" class="m b">get_order_history</text>
+<text x="374" y="196" class="s">past orders and refunds</text>
+<rect x="360" y="212" width="310" height="48" rx="8" class="box"/>
+<text x="374" y="232" class="m b">search_policy</text>
+<text x="374" y="250" class="s">the rule that applies</text>
+<rect x="360" y="266" width="310" height="48" rx="8" class="box"/>
+<text x="374" y="286" class="m b">check_refund_eligibility</text>
+<text x="374" y="304" class="s">is a refund due, and how much</text>
+<text x="360" y="344" class="s">These act, and code has the last word</text>
+<rect x="360" y="354" width="310" height="48" rx="8" class="key"/>
+<text x="374" y="374" class="m b">issue_refund</text>
+<text x="374" y="392" class="s">a reason and items, no amount</text>
+<rect x="360" y="408" width="310" height="48" rx="8" class="key"/>
+<text x="374" y="428" class="m b">offer_credit</text>
+<text x="374" y="446" class="s">₹100 at the most</text>
+<rect x="360" y="462" width="310" height="48" rx="8" class="key"/>
+<text x="374" y="482" class="m b">escalate_to_human</text>
+<text x="374" y="500" class="s">opens a case for a person</text>
+<path d="M250 278 L338 278" class="p" marker-end="url(#p)" marker-start="url(#p)"/>
+<rect x="780" y="60" width="300" height="176" rx="10" class="box"/>
+<text x="800" y="90" class="h">Rules, in code</text>
+<text x="800" y="116" class="s">the amount, from the order's prices</text>
+<text x="800" y="139" class="s">₹500 at the most without a person</text>
+<text x="800" y="162" class="s">at most 3 refunds in 90 days</text>
+<text x="800" y="185" class="s">one refund or credit for an order</text>
+<text x="800" y="208" class="s">never money for a safety complaint</text>
+<rect x="780" y="312" width="300" height="84" rx="10" class="box"/>
+<text x="796" y="340.0" class="h">Postgres</text>
+<text x="796" y="360.0" class="s">checked and written in one step,</text>
+<text x="796" y="379.0" class="s">so two at once cannot slip through</text>
+<rect x="780" y="440" width="145" height="84" rx="10" class="box"/>
+<text x="796" y="468.0" class="h">Page</text>
+<text x="796" y="488.0" class="s">shows what the</text>
+<text x="796" y="507.0" class="s">database says</text>
+<rect x="935" y="440" width="145" height="84" rx="10" class="box"/>
+<text x="951" y="468.0" class="h">Person</text>
+<text x="951" y="488.0" class="s">closes the</text>
+<text x="951" y="507.0" class="s">open cases</text>
+<path d="M690 148 L778 148" class="p" marker-end="url(#p)" marker-start="url(#p)"/>
+<path d="M930 236 L930 310" class="p" marker-end="url(#p)" marker-start="url(#p)"/>
+<path d="M852 396 L852 438" class="q" marker-end="url(#q)"/>
+<path d="M1007 396 L1007 438" class="q" marker-end="url(#q)" marker-start="url(#q)"/>
+</svg>

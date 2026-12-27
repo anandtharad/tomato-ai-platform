@@ -277,6 +277,25 @@ func move(ctx context.Context, tx pgx.Tx, slug, label string, to int, reason, ru
 	return err
 }
 
+// shipLive puts a version live that came with this release. It is for a prompt that names
+// tools in our own code, which has to change when they do. It goes live only while every
+// version and move so far came with a release: once a person has chosen, they choose. The
+// move is on record like any other, as one made without an eval.
+func (c *Console) shipLive(ctx context.Context, slug string, version int) error {
+	return pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
+		if err := lockPrompt(ctx, tx, slug); err != nil {
+			return err
+		}
+		var due bool
+		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) = $2 AND bool_and(who = '') FROM prompt_versions WHERE slug = $1 AND version <= $2)
+			AND (SELECT count(*) = $2 - 1 AND bool_and(who = '') FROM prompt_moves WHERE slug = $1 AND label = 'production')
+			AND EXISTS (SELECT 1 FROM prompt_labels WHERE slug = $1 AND label = 'production' AND version = $2 - 1)`, slug, version).Scan(&due); err != nil || !due {
+			return err
+		}
+		return move(ctx, tx, slug, "production", version, "Came with this release, for the agent's new tools", "", true)
+	})
+}
+
 // moveLabel promotes or rolls back. Moving production to a newer version needs
 // a passing eval run, or a stated reason to go without one.
 func (c *Console) moveLabel(ctx context.Context, r *http.Request) (any, error) {
@@ -502,6 +521,7 @@ func (c *Console) seed(ctx context.Context) error {
 		Versions []struct {
 			prompt.Version
 			Note string `json:"note"`
+			Live bool   `json:"live"` // goes live with the release: see shipLive
 		} `json:"versions"`
 		Dataset string            `json:"dataset"`
 		Items   []Item            `json:"items"`
@@ -515,6 +535,11 @@ func (c *Console) seed(ctx context.Context) error {
 		for i, v := range s.Versions {
 			if _, err := c.saveVersion(ctx, s.Slug, v.Version, v.Note, i+1); err != nil {
 				return err
+			}
+			if v.Live {
+				if err := c.shipLive(ctx, s.Slug, i+1); err != nil {
+					return err
+				}
 			}
 		}
 		if s.Dataset == "" {

@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 814" width="1120" height="814" role="img" aria-labelledby="title desc">
+<title id="title">The data model</title>
+<desc id="desc">The main tables in Postgres in four groups, and the agent&#x27;s own schema.</desc>
+<style>:root{--bg:#fffdfb;--ink:#1f1613;--soft:#6a5850;--line:#a08d84;--box:#fff;--edge:#d9cac2;--red:#c4271a;--tint:#fdeee9;--go:#2c6b2f;--gotint:#ecf6ea}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1210;--ink:#f6eae5;--soft:#c0aba2;--line:#8f7b72;--box:#261b18;--edge:#4d3d37;--red:#ff8a78;--tint:#3a201b;--go:#8fd08a;--gotint:#1f2f1e}}
+text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;font-size:14px;fill:var(--ink)}.h{font-size:16px;font-weight:650}.s{font-size:13px;fill:var(--soft)}.r{fill:var(--red)}.g{fill:var(--go)}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}.b{font-weight:650}
+.box{fill:var(--box);stroke:var(--edge);stroke-width:1.5}.key{fill:var(--tint);stroke:var(--red);stroke-width:2}.ok{fill:var(--gotint);stroke:var(--go);stroke-width:1.5}.area{fill:none;stroke:var(--edge);stroke-width:1.5}
+.p{fill:none;stroke:var(--red);stroke-width:2.2}.q{fill:none;stroke:var(--line);stroke-width:1.8}.d{stroke-dasharray:6 5}.t{fill:var(--bg)}</style>
+<defs><marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--red)"/></marker><marker id="q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--line)"/></marker></defs>
+<rect width="1120" height="814" rx="14" style="fill:var(--bg)"/>
+<rect x="24" y="24" width="330" height="490" rx="14" class="area"/>
+<text x="42" y="52" class="b r">Teams, and who may do what</text>
+<rect x="44" y="66" width="290" height="116" rx="8" class="box"/>
+<text x="58" y="90" class="h">teams</text>
+<text x="58" y="111" class="s">slug, policy</text>
+<text x="58" y="130" class="s">budget_micro, token_budget, hard_stop</text>
+<text x="58" y="149" class="s">blocked_topics, pii_strict</text>
+<text x="58" y="168" class="s">cache_enabled, cache_threshold</text>
+<rect x="44" y="226" width="290" height="59" rx="8" class="box"/>
+<text x="58" y="250" class="h">api_keys</text>
+<text x="58" y="271" class="s">key_id, secret_hmac, rpm, disabled_at</text>
+<rect x="44" y="316" width="290" height="59" rx="8" class="box"/>
+<text x="58" y="340" class="h">console_users</text>
+<text x="58" y="361" class="s">email, role, team_id</text>
+<rect x="44" y="406" width="290" height="78" rx="8" class="box"/>
+<text x="58" y="430" class="h">team_changes</text>
+<text x="58" y="451" class="s">change, changed_at, who</text>
+<text x="58" y="470" class="s">only ever added to</text>
+<path d="M44 124 L34 124 L34 255 L43 255" class="q" marker-end="url(#q)"/>
+<path d="M44 124 L34 124 L34 345 L43 345" class="q" marker-end="url(#q)"/>
+<path d="M44 124 L34 124 L34 445 L43 445" class="q" marker-end="url(#q)"/>
+<rect x="374" y="24" width="390" height="490" rx="14" class="area"/>
+<text x="392" y="52" class="b r">Prompts and evals</text>
+<rect x="394" y="66" width="350" height="78" rx="8" class="box"/>
+<text x="408" y="90" class="h">prompt_versions</text>
+<text x="408" y="111" class="s">slug, version, body, note, who</text>
+<text x="408" y="130" class="s">never changed: a new text is a new version</text>
+<rect x="394" y="186" width="165" height="78" rx="8" class="box"/>
+<text x="408" y="210" class="h">prompt_labels</text>
+<text x="408" y="231" class="s">slug, label, version</text>
+<text x="408" y="250" class="s">production = live</text>
+<rect x="579" y="186" width="165" height="78" rx="8" class="box"/>
+<text x="593" y="210" class="h">prompt_moves</text>
+<text x="593" y="231" class="s">who put what live,</text>
+<text x="593" y="250" class="s">why, on which run</text>
+<rect x="394" y="306" width="165" height="78" rx="8" class="box"/>
+<text x="408" y="330" class="h">datasets</text>
+<text x="408" y="351" class="s">name, items,</text>
+<text x="408" y="370" class="s">revision</text>
+<rect x="579" y="306" width="165" height="78" rx="8" class="box"/>
+<text x="593" y="330" class="h">eval_runs</text>
+<text x="593" y="351" class="s">models, summary,</text>
+<text x="593" y="370" class="s">copy of the cases</text>
+<rect x="394" y="406" width="165" height="78" rx="8" class="box"/>
+<text x="408" y="430" class="h">prompt_scores</text>
+<text x="408" y="451" class="s">correct, bad_json,</text>
+<text x="408" y="470" class="s">p50_ms, cost_micro</text>
+<rect x="579" y="406" width="165" height="78" rx="8" class="box"/>
+<text x="593" y="430" class="h">eval_results</text>
+<text x="593" y="451" class="s">correct, output,</text>
+<text x="593" y="470" class="s">cost, request_id</text>
+<path d="M476 184 L476 146" class="q" marker-end="url(#q)"/>
+<path d="M661 184 L661 146" class="q" marker-end="url(#q)"/>
+<path d="M559 345 L577 345" class="q" marker-end="url(#q)"/>
+<path d="M661 384 L661 404" class="q" marker-end="url(#q)"/>
+<path d="M579 370 L569 370 L569 445 L561 445" class="q" marker-end="url(#q)"/>
+<rect x="784" y="24" width="312" height="490" rx="14" class="area"/>
+<text x="802" y="52" class="b r">Requests and money</text>
+<rect x="804" y="66" width="272" height="116" rx="8" class="key"/>
+<text x="818" y="90" class="h">ledger</text>
+<text x="818" y="111" class="s">one row for each provider call</text>
+<text x="818" y="130" class="s">state, held_micro, charged_micro</text>
+<text x="818" y="149" class="s">request_id, team_id, period, day</text>
+<text x="818" y="168" class="s">opened_at, closed_at, why</text>
+<rect x="804" y="226" width="272" height="97" rx="8" class="box"/>
+<text x="818" y="250" class="h">traces</text>
+<text x="818" y="271" class="s">one row for each request</text>
+<text x="818" y="290" class="s">team, model, status, cost_micro</text>
+<text x="818" y="309" class="s">attempts, why, experiment, arm</text>
+<rect x="804" y="366" width="272" height="59" rx="8" class="box"/>
+<text x="818" y="390" class="h">rollups</text>
+<text x="818" y="411" class="s">running totals for the dashboard</text>
+<rect x="804" y="436" width="272" height="59" rx="8" class="box"/>
+<text x="818" y="460" class="h">feedback</text>
+<text x="818" y="481" class="s">score, by request_id</text>
+<path d="M940 182 L940 224" class="q"/>
+<rect x="900.5" y="196" width="79.0" height="18" class="t"/>
+<text x="940" y="209" class="s" text-anchor="middle">request_id</text>
+<path d="M940 323 L940 364" class="q" marker-end="url(#q)"/>
+<rect x="907.4" y="336" width="65.2" height="18" class="t"/>
+<text x="940" y="349" class="s" text-anchor="middle">added up</text>
+<rect x="24" y="534" width="330" height="256" rx="14" class="area"/>
+<text x="42" y="562" class="b r">Experiments</text>
+<rect x="44" y="576" width="290" height="97" rx="8" class="box"/>
+<text x="58" y="600" class="h">experiments</text>
+<text x="58" y="621" class="s">name, kind, team_id</text>
+<text x="58" y="640" class="s">model, percent, matters</text>
+<text x="58" y="659" class="s">started_at, stopped_at</text>
+<text x="44" y="704" class="s">A/B tests and shadow copies. Results are</text>
+<text x="44" y="723" class="s">worked out from traces and feedback.</text>
+<rect x="374" y="534" width="722" height="256" rx="14" class="area"/>
+<text x="392" y="562" class="b r">The refund agent's own schema, refund_agent</text>
+<rect x="394" y="576" width="210" height="59" rx="8" class="box"/>
+<text x="408" y="600" class="h">customers</text>
+<text x="408" y="621" class="s">name, phone, email</text>
+<rect x="394" y="676" width="210" height="78" rx="8" class="box"/>
+<text x="408" y="700" class="h">orders</text>
+<text x="408" y="721" class="s">customer, restaurant,</text>
+<text x="408" y="740" class="s">delivered, late</text>
+<rect x="632" y="576" width="210" height="59" rx="8" class="box"/>
+<text x="646" y="600" class="h">items</text>
+<text x="646" y="621" class="s">order_id, name, price</text>
+<rect x="632" y="676" width="210" height="78" rx="8" class="box"/>
+<text x="646" y="700" class="h">refunds, credits</text>
+<text x="646" y="721" class="s">one of each for an order</text>
+<text x="646" y="740" class="s">at the most</text>
+<rect x="870" y="576" width="206" height="59" rx="8" class="box"/>
+<text x="884" y="600" class="h">tickets</text>
+<text x="884" y="621" class="s">what a person must see</text>
+<rect x="870" y="676" width="206" height="78" rx="8" class="box"/>
+<text x="884" y="700" class="h">ledger</text>
+<text x="884" y="721" class="s">what was decided,</text>
+<text x="884" y="740" class="s">only ever added to</text>
+<path d="M499 674 L499 637" class="q" marker-end="url(#q)"/>
+<path d="M632 614 L618 614 L618 704 L606 704" class="q" marker-end="url(#q)"/>
+<path d="M632 724 L606 724" class="q" marker-end="url(#q)"/>
+</svg>
