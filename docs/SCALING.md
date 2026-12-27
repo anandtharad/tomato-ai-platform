@@ -1,6 +1,6 @@
 # Scale: what was measured, and what breaks next
 
-Everything here was measured on 2026-12-25 on one 4-vCPU container that also ran the simulated providers, the load generator, Postgres and Redis. Providers were simulated, with replies lasting about 1.2 s. Real providers will hit their own limits long before these numbers. To repeat: `go run ./cmd/loadtest -h` in `services/gateway`.
+Everything here was measured on 2026-12-25, before the spending ledger (its cost is [below](#with-the-spending-ledger)), on one 4-vCPU container that also ran the simulated providers, the load generator, Postgres and Redis. Providers were simulated, with replies lasting about 1.2 s. Real providers will hit their own limits long before these numbers. To repeat: `go run ./cmd/loadtest -h` in `services/gateway`.
 
 ## What one machine does
 
@@ -21,13 +21,15 @@ These prompts were mostly distinct. Prompts that resemble each other also use th
 
 Since 2026-12-27 each call is written to Postgres before it is made. The same machine, with Postgres on it too, no cache:
 
-| Streams at once | Without the ledger, p95 | With it, p95 | Replies a second |
-|---|---|---|---|
-| 50 (bank questions, cache on) | 2 to 5 ms | 4 to 8 ms | 102 |
-| 400 | 3.3 ms | 10.2 ms | 807 |
-| 1,000 | 36 ms | 79 ms | 1,823 |
+| Streams at once | A reply lasts | Without the ledger, p95 | With it, p95 | Replies a second |
+|---|---|---|---|---|
+| 50 (bank questions, cache on) | 0.5 s | 2 to 5 ms | 4 to 8 ms | 102 |
+| 400 | 0.5 s | 3.3 ms | 10.2 ms | 807 |
+| 500 | 1.2 s | not measured | 5.8 ms | 408 |
+| 1,000 | 1.2 s, as in the table above | 5.6 ms | 19.5 ms | 814 |
+| 1,000 | 0.5 s | 36 ms | 79 ms | 1,823 |
 
-No request failed. At 1,000 streams the processor is full, and Postgres takes its share of it. On a machine of its own it would not. Rows that arrive together share one commit, which is why this holds at all: about 1,800 rows a second are opened and closed.
+No request failed. What counts is replies a second, more than streams. At 1,800 of them the processor is full, and Postgres takes its share of it. On a machine of its own it would not. Rows that arrive together share one commit, which is why this holds at all: about 1,800 rows a second are opened and closed.
 
 A row takes about 0.9 KB with its indexes. They are kept for 13 months.
 
@@ -58,7 +60,7 @@ Sending budget scripts in batches helped less than hoped: 16% less Redis CPU and
 
 ## What breaks first at 10 times the load
 
-Taking 50 streams as today's load, 10 times is 500 streams: about 400 replies a second. One gateway on this machine already does more, so nothing breaks. In the order they would go beyond that:
+Taking 50 streams as today's load, 10 times is 500 streams: about 400 replies a second. One gateway on this machine already does more, so nothing breaks: it adds 5.8 ms at p95. In the order they would go beyond that:
 
 1. **Provider limits.** Groq's free tier allows 100 requests a day per model. Paid tiers have limits too. The breaker and fallback spread the load; only more quota removes the limit.
 2. **Gateway CPU**, at about 600 replies a second per core. Add gateways.
