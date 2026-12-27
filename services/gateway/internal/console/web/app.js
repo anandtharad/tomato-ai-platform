@@ -69,10 +69,19 @@ function closeForm() { const d = sheet; sheet = null; d?.remove(); }
 async function get(path, send) {
   const r = await fetch("api/" + path, send && { method: send.method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(send.body) });
   if (r.status === 401) { signedOut(); throw new Error("Sign in to continue."); }
+  if (r.status === 403) await sameUser();
   const body = await r.json().catch(() => ({ error: "The server did not answer properly." }));
   if (!r.ok) throw new Error(body.error);
   return body;
 }
+// Signing in as somebody else in another tab replaces the session here too, so a refusal
+// may mean that this page still shows the first person.
+async function sameUser() {
+  if (!me) return;
+  const now = await fetch("api/me").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (now && now.email !== me.email) { sessionStorage.setItem("switched", now.name); location.reload(); await new Promise(() => {}); }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sameUser(); });
 
 // ── tooltip ──
 function tip(evt, title, rows) {
@@ -410,6 +419,7 @@ async function refresh(quiet) {
   document.querySelectorAll("nav a").forEach((a) => (a.hash === "#" + page.tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.querySelectorAll(".range button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.hours === state.hours)));
   if (!me) return;
+  if ([...document.querySelectorAll("nav a")].some((a) => a.hidden && a.hash === "#" + page.tab)) { location.hash = "overview"; return; } // an old link, or somebody else's page
   if (!quiet) { $(view).classList.add("stale"); scrollTo(0, 0); }
   try {
     await page.load(id);
@@ -450,6 +460,7 @@ async function boot() {
   document.querySelectorAll("nav a").forEach((a) => (a.hidden = !me.sees.includes(a.dataset.area)));
   if (me.must_change) return passwordForm();
   await refresh();
+  if (sessionStorage.getItem("switched")) { sessionStorage.removeItem("switched"); $("fresh").textContent = `Now signed in as ${me.name}, from another tab`; }
 }
 $("signin").addEventListener("submit", async (e) => {
   e.preventDefault();

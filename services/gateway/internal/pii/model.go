@@ -142,6 +142,23 @@ func (m *Model) Find(ctx context.Context, texts []string) (map[string][]Span, er
 	return out, nil
 }
 
+// KeepWarm checks a sentence now and then. The model's weights are read from disk as
+// needed, and after a quiet spell a small host takes them out of memory: the first
+// strict request then waited up to half a second.
+func (m *Model) KeepWarm(ctx context.Context, every time.Duration) {
+	for n := 0; ; n++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		// Never the same text twice, or the answer would come from our own cache.
+		_, _ = m.Find(cctx, []string{fmt.Sprintf("Order %d for Asha Rao, Flat 12, Lake View Apartments, Pune, was late.", n)})
+		cancel()
+	}
+}
+
 // toBytes converts character offsets to byte offsets.
 func toBytes(t string, in [][3]any) ([]Span, error) {
 	if len(in) == 0 {

@@ -156,3 +156,4 @@ body.out { display: block; } body.out > aside, body.out > .page { display: none;
 .tool pre, .copy { margin: 12px 0 0; background: var(--soft); border-radius: 12px; padding: 14px 18px; font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
 #alerts { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 6px; } #alerts .state { align-items: baseline; } #alerts small { color: var(--ink-2); }
 details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.cases.edit td { vertical-align: top; } .cases.edit textarea { width: 100%; min-width: 260px; font: inherit; } .cases.edit input { font: inherit; }

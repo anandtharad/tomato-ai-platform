@@ -202,3 +202,13 @@ data: [DONE]
 		t.Error("Google-only field leaked to another provider")
 	}
 }
+
+func TestAProvidersOwnBadJSONIsNotTheCallersFault(t *testing.T) {
+	e := statusError(400, []byte(`{"error":{"message":"Failed to validate JSON. Please adjust your prompt.","type":"invalid_request_error","code":"json_validate_failed","failed_generation":"{"}}`), nil)
+	if e.Outcome != "bad_json" || e.Status == 400 || !e.Transient || e.Unhealthy {
+		t.Errorf("%+v", e)
+	}
+	if e := statusError(400, []byte(`{"error":{"message":"messages is required"}}`), nil); e.Status != 400 || e.Transient {
+		t.Errorf("%+v", e)
+	}
+}

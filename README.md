@@ -191,9 +191,20 @@ Models are good at different things, so every finished eval keeps a score for ea
 
 A model needs 20 cases, tested in the last 30 days, to count. `X-Tomato-Ranked-By: evals` marks requests ordered this way. A dearer stand-in is only tried if the team's budget covers it. Requests that do not use a registry prompt go by policy alone, as before.
 
-A prompt can have its own test cases. Each new version is then tested by itself against the live one, on two models of different providers, reusing the live version's recent answers. `AUTO_EVAL_CALLS_PER_DAY` (80) limits this, because free quotas are small. **Test every model**, on the prompt's page, does the rest.
+A prompt can have its own test cases. Each new version is then tested by itself against the live one, on two models of different providers, reusing the live version's recent answers. `AUTO_EVAL_CALLS_PER_DAY` (240) limits this, with at most a quarter of them to any one model, because free quotas are small. What does not fit waits for the next day. **Test every model**, on the prompt's page, does the rest.
 
-An example ships with the platform. On 2026-12-25, 20 cases on real models:
+Four example prompts ship with test cases, and are tested by themselves once the platform runs: `refund_triage`, `support_routing`, `review_insights` and `order_status_reply`. On 2026-12-27, with real models, 20 cases each. We wrote both the prompts and the cases, in English, Hindi and Hinglish, so this shows that the tooling works and the prompts are sound, not how they would do on real customers.
+
+| Prompt | gemini-3.5-flash-lite | The other model tried |
+|---|---|---|
+| `refund_triage`, version 2, harder cases | 100% (2 got no answer) | gpt-oss-20b: 95% |
+| `support_routing` | 100% | qwen3.8-27b: 95% |
+| `review_insights` | 100% | qwen3.8-27b: 100% |
+| `order_status_reply` | 100% | qwen3.8-27b: 95% |
+
+Two attempts at a version 3 of `refund_triage` were turned down by the evals. A longer one was no more accurate and cost 45% more. A shorter one fixed one answer and broke two.
+
+The first example, in full. On 2026-12-25, 20 cases on real models:
 
 | Version | Model | Accuracy | p50 | p95 | ₹ per 1,000 calls |
 |---|---|---|---|---|---|

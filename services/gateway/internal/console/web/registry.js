@@ -115,9 +115,62 @@ async function evals() {
   const t = el("table");
   table(t, [["Started"], ["Prompt"], ["Versions"], ["Models"], ["State"], ["Accuracy change"]], runs.map((r) => el("tr", {}, el("td", {}, el("a", { href: "#run-" + r.id }, day(r.created_at))), el("td", {}, r.slug), el("td", {}, r.versions.join(" vs ")),
     el("td", { class: "wrap" }, r.models.join(", ")), el("td", {}, el("span", { class: "state " + STATUS[r.status][0] }, STATUS[r.status][1], r.status === "running" ? ` ${r.answered} of ${r.calls}` : "")), el("td", {}, verdict(r)))), "No evals yet.");
-  $("evals").replaceChildren(head("Evals", "Run the same test cases through different prompt versions and models, and see which gives more right answers, faster or for less.", only("runs", () => act("New eval", () => newEval(list, sets, over), "main"))), el("div", { class: "scroll" }, t));
+  $("evals").replaceChildren(head("Evals", "Run the same test cases through different prompt versions and models, and see which gives more right answers, faster or for less.", only("runs", () => act("New eval", () => newEval(list, sets, over), "main"))), el("div", { class: "scroll" }, t), datasets(sets));
   if (draft && !sheet && can("runs")) newEval(list, sets, over);
 }
+// ── test cases ──
+function datasets(sets) {
+  const t = el("table");
+  table(t, [["Name"], ["Cases", 1], ["Revision", 1], ["Tests by itself"]], sets.map((s) => el("tr", {}, el("td", {}, el("a", { href: "#dataset-" + s.name }, s.name)), num(count(s.size)), num(String(s.revision)), el("td", {}, s.prompts.length ? s.prompts.map((p, i) => [i ? ", " : "", el("a", { href: "#prompt-" + p }, p)]) : el("span", { class: "muted" }, "Nothing")))), "No test cases yet.");
+  return el("section", {}, el("div", { class: "head" }, el("div", {}, el("h2", {}, "Test cases"), el("p", { class: "sub" }, "What evals ask, and the answers they expect. Open one to read or change it.")), el("div", { class: "actions" }, only("runs", () => act("New test cases", newSet)))), el("div", { class: "scroll" }, t));
+}
+function newSet() {
+  const name = el("input", { autocomplete: "off", placeholder: "e.g. refund_cases_july" }), json = el("textarea", { rows: "8", spellcheck: "false", placeholder: '[{"variables": {"complaint": "Cold food"}, "expected": {"decision": "full_refund"}}]' });
+  openForm("New test cases", "Paste a list of cases: the prompt's variables, and the answer you expect. You can add more afterwards. A prompt needs at least 20 before it can go live on them.", el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, field("Name", name), field("Cases, as JSON", json),
+    el("div", { class: "row" }, act("Save", async () => { let items; try { items = JSON.parse(json.value); } catch { throw new Error("That is not valid JSON."); } await get("datasets/" + encodeURIComponent(name.value.trim()), { method: "PUT", body: items }); closeForm(); location.hash = "dataset-" + name.value.trim(); }, "main"))));
+}
+// Each variable and each expected field is a column. A cell keeps the type its column has.
+async function datasetPage(name) {
+  const set = (await get("datasets")).find((s) => s.name === name);
+  if (!set) throw new Error("There are no test cases with that name.");
+  const items = structuredClone(set.items), whole = items.every((i) => typeof i.expected !== "object"), may = can("runs"), keys = (part) => [...new Set(items.flatMap((i) => Object.keys((part === "expected" && whole ? null : i[part]) || {})))];
+  const cols = [...keys("variables").map((k) => ["variables", k]), ...(whole ? [["expected", null]] : keys("expected").map((k) => ["expected", k]))];
+  const at = (i, [part, k]) => (k === null ? i.expected : i[part]?.[k]), kind = cols.map((c) => { const v = items.map((i) => at(i, c)).find((x) => x !== undefined && x !== null); return typeof v; });
+  const read = (text, type, label) => {
+    if (type === "number") { const n = Number(text); if (!text.trim() || Number.isNaN(n)) throw new Error(`${label} must be a number.`); return n; }
+    if (type === "boolean") { if (!/^(true|false)$/i.test(text.trim())) throw new Error(`${label} must be true or false.`); return text.trim().toLowerCase() === "true"; }
+    if (type === "object") return JSON.parse(text);
+    return text;
+  };
+  const t = el("table", { class: "cases edit" }), rows = [];
+  const line = (item) => {
+    const cells = cols.map((c, n) => { const v = at(item, c), text = v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v); return !may ? text : kind[n] === "string" && c[0] === "variables" ? el("textarea", { rows: "2", "aria-label": c[1] }, text) : el("input", { value: text, "aria-label": c[1] || "Expected", size: kind[n] === "number" ? "6" : "14" }); });
+    const row = { item, cells }, tr = el("tr", {}, el("td", { class: "muted" }, ""), cells.map((c, n) => el("td", { class: cols[n][0] === "variables" && kind[n] === "string" ? "wrap" : "" }, c)), may ? el("td", {}, act("Remove", () => { rows.splice(rows.indexOf(row), 1); tr.remove(); number(); })) : null);
+    row.tr = tr; rows.push(row); return tr;
+  };
+  const number = () => { rows.forEach((r, i) => (r.tr.firstChild.textContent = i + 1)); $("dataset").querySelector(".total").textContent = `${rows.length} cases`; };
+  const body = el("tbody", {}, items.map(line));
+  t.append(el("thead", {}, el("tr", {}, el("th", {}, "#"), cols.map(([part, k]) => el("th", {}, part === "expected" ? `Expect${k ? ": " + k.replaceAll("_", " ") : "ed"}` : k.replaceAll("_", " "))), may ? el("th", {}) : null)), body);
+  const save = async () => {
+    const next = rows.map((r, n) => {
+      const out = structuredClone(r.item); out.variables ||= {};
+      cols.forEach(([part, k], c) => {
+        const text = r.cells[c].value, label = `Case ${n + 1}, ${k || "expected"}`;
+        if (k === null) out.expected = read(text, kind[c], label);
+        else if (text === "" && at(r.item, [part, k]) === undefined) return;
+        else (out[part] ||= {})[k] = read(text, kind[c], label);
+      });
+      return out;
+    });
+    const saved = await get("datasets/" + encodeURIComponent(name), { method: "PUT", body: next });
+    await refresh(true); $("fresh").textContent = saved.revision === set.revision ? "Nothing had changed" : `Saved as revision ${saved.revision}`;
+  };
+  $("dataset").replaceChildren(el("a", { href: "#evals", class: "back" }, "← All evals"),
+    head(name, `Revision ${set.revision}. ${set.prompts.length ? "Tests each new version of " + set.prompts.join(" and ") + "." : "No prompt is tested on these by itself."}`, may ? act("Add a case", () => { body.append(line({ variables: {}, expected: whole ? "" : {} })); number(); body.lastChild.querySelector("textarea, input")?.focus(); body.lastChild.scrollIntoView({ block: "center" }); }) : null, may ? act("Save", save, "main") : null),
+    el("p", { class: "sub" }, el("span", { class: "total" }, ""), may ? ". Finished evals keep the cases they were run on. After a change, scores come from the new cases once you test again." : ""), el("div", { class: "scroll" }, t));
+  number();
+}
+
 function newEval(list, sets, over) {
   const slug = el("select", {}, list.map((p) => el("option", { value: p.slug }, p.slug))), set = el("select", {}, sets.map((s) => el("option", { value: s.name }, `${s.name}, revision ${s.revision} (${s.size} cases)`)));
   const vers = el("div", { class: "row" }), found = new Map((over.health || []).flatMap((g) => g.models.map((m) => [m.model, m.provider]))), names = [...found.keys()],
@@ -184,5 +237,5 @@ function short(output, want) { // for JSON, show only the fields that were teste
 
 Object.assign(PAGES, {
   prompts: { tab: "prompts", load: prompts }, prompt: { tab: "prompts", load: promptPage, prefix: "prompt-" },
-  evals: { tab: "evals", load: evals, live: true }, run: { tab: "evals", load: runPage, prefix: "run-" },
+  evals: { tab: "evals", load: evals, live: true }, run: { tab: "evals", load: runPage, prefix: "run-" }, dataset: { tab: "evals", load: datasetPage, prefix: "dataset-" },
 });

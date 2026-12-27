@@ -1,11 +1,13 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -56,7 +58,7 @@ func (c *Console) admin(mux *http.ServeMux) {
 	handle("PUT /dashboard/api/prompts/{slug}/tests", c.setTests)
 	handle("POST /dashboard/api/prompts/{slug}/score", c.scoreAll)
 	handle("GET /dashboard/api/datasets", func(ctx context.Context, _ *http.Request) (any, error) {
-		return c.rows(ctx, "SELECT name, revision, items, jsonb_array_length(items) AS size FROM datasets ORDER BY name")
+		return c.rows(ctx, "SELECT name, revision, items, jsonb_array_length(items) AS size, created_at, coalesce((SELECT array_agg(slug ORDER BY slug) FROM prompt_tests t WHERE t.dataset = name), '{}') AS prompts FROM datasets ORDER BY name")
 	})
 	handle("PUT /dashboard/api/datasets/{name}", c.putDataset)
 	handle("GET /dashboard/api/runs", func(ctx context.Context, _ *http.Request) (any, error) {
@@ -448,8 +450,10 @@ func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {
 	return run, nil
 }
 
-// seed adds each example prompt and dataset that is not there yet. Several
-// consoles may start together, so saveVersion checks again under its lock.
+// seed adds what ships with the platform and is not there yet: example prompts, later
+// versions of them, and test cases. A version is only added in its own place, so where
+// people have saved their own, theirs stay. Several consoles may start together, so
+// saveVersion checks again under its lock.
 func (c *Console) seed(ctx context.Context) error {
 	var examples []struct {
 		Slug     string `json:"slug"`
@@ -457,20 +461,15 @@ func (c *Console) seed(ctx context.Context) error {
 			prompt.Version
 			Note string `json:"note"`
 		} `json:"versions"`
-		Dataset string `json:"dataset"`
-		Items   []Item `json:"items"`
+		Dataset string            `json:"dataset"`
+		Items   []Item            `json:"items"`
+		More    map[string][]Item `json:"more"`    // further test cases, by name
+		TestOn  string            `json:"test_on"` // the set for new versions, if not Dataset
 	}
 	if err := json.Unmarshal(seedJSON, &examples); err != nil {
 		return err
 	}
 	for _, s := range examples {
-		var there bool
-		if err := c.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM prompt_versions WHERE slug = $1)", s.Slug).Scan(&there); err != nil {
-			return err
-		}
-		if there {
-			continue
-		}
 		for i, v := range s.Versions {
 			if _, err := c.saveVersion(ctx, s.Slug, v.Version, v.Note, i+1); err != nil {
 				return err
@@ -479,10 +478,15 @@ func (c *Console) seed(ctx context.Context) error {
 		if s.Dataset == "" {
 			continue
 		}
-		if _, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Dataset, s.Items); err != nil {
-			return err
+		sets := map[string][]Item{s.Dataset: s.Items}
+		maps.Copy(sets, s.More)
+		for name, items := range sets {
+			if _, err := c.Pool.Exec(ctx, "INSERT INTO datasets (name, items) VALUES ($1, $2) ON CONFLICT DO NOTHING", name, items); err != nil {
+				return err
+			}
 		}
-		if _, err := c.Pool.Exec(ctx, "INSERT INTO prompt_tests (slug, dataset) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Slug, s.Dataset); err != nil {
+		// A row with no name means that somebody chose not to test, and stays.
+		if _, err := c.Pool.Exec(ctx, "INSERT INTO prompt_tests (slug, dataset) VALUES ($1, $2) ON CONFLICT DO NOTHING", s.Slug, cmp.Or(s.TestOn, s.Dataset)); err != nil {
 			return err
 		}
 	}

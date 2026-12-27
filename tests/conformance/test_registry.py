@@ -160,6 +160,13 @@ def test_an_outage_is_not_a_wrong_answer(slug):
 def test_the_example_is_there():
     p = api("GET", "prompts/refund_triage")
     assert len(p["versions"]) >= 2 and any(d["name"] == "refund_cases" and d["size"] == 20 for d in api("GET", "datasets"))
+    assert p["scores"]["dataset"] == "refund_cases_hard"  # chosen where nothing was
+    api("PUT", "prompts/refund_triage/tests", {"dataset": ""})
+    assert not api("GET", "prompts/refund_triage")["scores"]["dataset"]
+    assert "Choose the test cases" in api("POST", "prompts/refund_triage/score", {}, ok=False)["error"]
+    api("PUT", "prompts/refund_triage/tests", {"dataset": "refund_cases_hard"})
+    for slug in ("support_routing", "review_insights", "order_status_reply"):
+        assert api("GET", "prompts/" + slug)["scores"]["dataset"]
 
 
 def test_cases_that_prove_nothing_are_refused(slug):

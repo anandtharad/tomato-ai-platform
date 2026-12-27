@@ -157,6 +157,9 @@ func run() error {
 	}
 
 	go s.ReportHealth(ctx)
+	if s.PIIModel != nil {
+		go s.PIIModel.KeepWarm(ctx, 20*time.Second)
+	}
 	if s.Cache != nil {
 		go s.Cache.KeepWarm(ctx, 20*time.Second)
 	}

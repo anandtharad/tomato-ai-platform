@@ -44,6 +44,8 @@ func statusError(status int, body []byte, h http.Header) *Error {
 		e.RetryAfter = time.Duration(s * float64(time.Second))
 	}
 	switch {
+	case ownBadJSON(body):
+		return badJSON(e.Message)
 	case status == 429 || status == 408 || status >= 500:
 		e.Unhealthy, e.Transient = true, true
 	case status == 401 || status == 402 || status == 403 || status == 404:
@@ -51,6 +53,16 @@ func statusError(status int, body []byte, h http.Header) *Error {
 		e.Unhealthy = true
 	}
 	return e
+}
+
+// Groq checks JSON itself, and calls it a bad request when its own model gets it wrong.
+// The request was fine: the same model may manage at the next try, and another one now.
+func ownBadJSON(body []byte) bool {
+	return bytes.Contains(body, []byte("json_validate_failed")) || bytes.Contains(body, []byte("failed_generation"))
+}
+
+func badJSON(msg string) *Error {
+	return &Error{Outcome: "bad_json", Status: http.StatusBadGateway, Message: msg, Transient: true}
 }
 
 func errorMessage(body []byte) string {
@@ -91,6 +103,8 @@ func streamError(raw []byte) *Error {
 	low := strings.ToLower(string(raw))
 	e := &Error{Outcome: "stream_error", Status: 502, Message: errorMessage(raw), Unhealthy: true, Transient: true}
 	switch {
+	case ownBadJSON(raw):
+		return badJSON(e.Message)
 	case strings.Contains(low, "rate_limit"):
 		e.Outcome, e.Status = "http_429", 429
 	case strings.Contains(low, "overloaded"):

@@ -32,6 +32,7 @@ This project was built with AI doing most of the typing. A person set the direct
 | "Not approved" was marked as a right answer for "approved" | the audit |
 | Example orders grew too old to refund after a few hours | reading the code again |
 | Backups made with a newer Postgres could not be restored | the restore test in CI |
+| Two "improved" prompts were no better, and one cost 45% more | the platform's own evals |
 | The question model went cold in quiet spells, so rewordings were missed | the final check on the live site |
 
 ## AI inside the product

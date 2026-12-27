@@ -580,6 +580,8 @@ func finalError(o outcome) apiErr {
 		return apiErr{503, "server_error", "all_providers_unavailable", "No provider is available.", "", 5 * time.Second}
 	case o.err.Status == 400 || o.err.Status == 413 || o.err.Status == 422:
 		return apiErr{o.err.Status, "invalid_request_error", "provider_rejected_request", o.err.Message, "", 0}
+	case o.err.Outcome == "bad_json":
+		return apiErr{422, "invalid_response_error", "schema_validation_failed", "The model's reply did not match the JSON schema.", "response_format", 0}
 	case o.err == errNotCovered:
 		return apiErr{429, "budget_exceeded", "budget_exceeded", "What is left of the budget does not cover the models that could still answer.", "", 0}
 	case o.err.Status == 429:

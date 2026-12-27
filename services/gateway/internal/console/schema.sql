@@ -96,6 +96,7 @@ ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT
 ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS scoring integer NOT NULL DEFAULT 1;  -- see scoringRules in evals.go
 ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS lease uuid;  -- of the worker that holds the run now
 ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS automatic boolean NOT NULL DEFAULT false;
+ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS planned_calls integer NOT NULL DEFAULT 0;  -- of an automatic run, without the answers it reuses
 
 -- People who sign in to the dashboard; see auth.go.
 CREATE TABLE IF NOT EXISTS console_users (

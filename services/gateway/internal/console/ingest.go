@@ -50,7 +50,7 @@ func New(ctx context.Context, st *store.Store, r redis.UniversalClient, password
 	if len(password) < 12 {
 		return nil, errors.New("CONSOLE_PASSWORD must be at least 12 characters")
 	}
-	c := &Console{Pool: st.Pool(), Redis: r, Password: password, Store: st, Gateway: gateway, Webhook: os.Getenv("ALERT_WEBHOOK"), AutoCalls: 80, Demo: os.Getenv("DEMO_PASSWORD")}
+	c := &Console{Pool: st.Pool(), Redis: r, Password: password, Store: st, Gateway: gateway, Webhook: os.Getenv("ALERT_WEBHOOK"), AutoCalls: 240, Demo: os.Getenv("DEMO_PASSWORD")}
 	if c.Demo != "" && (len(c.Demo) < 12 || c.Demo == password) {
 		return nil, errors.New("DEMO_PASSWORD must be at least 12 characters, and not CONSOLE_PASSWORD")
 	}
@@ -118,6 +118,9 @@ func (c *Console) Ingest(ctx context.Context) {
 // Run does the console's background work until ctx ends.
 func (c *Console) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	if os.Getenv("AUTO_EVAL_CATCH_UP") != "off" {
+		go c.catchUp(ctx)
+	}
 	wg.Add(3)
 	go func() { defer wg.Done(); c.Watch(ctx) }()
 	go func() { defer wg.Done(); c.Ingest(ctx) }()
