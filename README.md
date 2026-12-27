@@ -278,14 +278,15 @@ Memory afterwards was 285 MB. The p95 is the 30 ms the cache may spend on a ques
 
 ## AI usage log
 
-AI did most of the typing. A person set the direction, made the decisions, and is answerable for the result.
+I built this with AI assistants, which wrote most of the code under my direction. The decisions were mine. Among those that shaped it most:
 
-| Tool | Used for |
-|---|---|
-| Claude Code | planning, nearly all of the code, tests, documents, load tests and fixes |
-| ChatGPT | one outside audit of the repository |
+- a model for personal data, not patterns alone, and strict privacy on the live site
+- a Hindi-capable cache with a ready-made model, judged on public datasets from recognised sources
+- load tests with real providers, at 50 and 100 streams
+- sign-in with roles, and prompts that belong to teams
+- models chosen by eval results and cost per right answer, not by list price
 
-What the person decided, how the AI's work was checked, and the mistakes it made are in [docs/AI_USAGE.md](docs/AI_USAGE.md).
+The full list, what each decision changed, the faults I found, and the mistakes the AI made are in [docs/AI_USAGE.md](docs/AI_USAGE.md). The alternatives behind each technical choice are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits
 
@@ -296,4 +297,4 @@ What the person decided, how the AI's work was checked, and the mistakes it made
 - **Unknown model names** are routed by policy, as the brief asks. Set `"fallback": false` to insist on a model.
 - **One region, one database, no paid support.** See [docs/RUNBOOK.md](docs/RUNBOOK.md) for alerts, backups and what to do when something breaks, and [SECURITY.md](SECURITY.md) for what is and is not defended against.
 
-Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md), and an outside audit with what came of it in [docs/AUDIT.md](docs/AUDIT.md).
+Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md), and a review of the code with what came of it in [docs/REVIEW.md](docs/REVIEW.md).

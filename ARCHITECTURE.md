@@ -86,4 +86,4 @@ Redis holds what must be fast or shared between gateways: `bud:{team}:month` (sp
 | Our own small models | a paid API | about 300 MB of memory; no text leaves for checking |
 | Everything in one container on Railway | a service each | they share one failure and one processor |
 
-More: [how each choice differs from the first plan](docs/CHANGES.md), [load tests and what breaks first](docs/SCALING.md), [the four walkthrough questions](docs/WALKTHROUGH.md).
+More: [every decision and its alternatives](docs/DECISIONS.md), [how each choice differs from the first plan](docs/CHANGES.md), [load tests and what breaks first](docs/SCALING.md), [the four walkthrough questions](docs/WALKTHROUGH.md).

@@ -1,6 +1,6 @@
-# What the outside audit found
+# What a review of the code found
 
-In December 2026 a static audit of this repository listed leads to verify. Each was checked against the code, and reproduced where that was practical. "True" means the behaviour was there, not always that it was a fault.
+In December 2026 a second AI assistant reviewed this repository and listed leads to verify. Each was checked against the code, and reproduced where that was practical. "True" means the behaviour was there, not always that it was a fault.
 
 | Lead | About | Verdict | Now |
 |---|---|---|---|
@@ -69,6 +69,6 @@ In December 2026 a static audit of this repository listed leads to verify. Each 
 | OPS-03 | Dependency checks | Missing, and 3 weaknesses were in use | Fixed: upgraded, and checked on every change. A licence is the owner's choice |
 | OPS-04, 05 | Releases and settings | Partly | Runbook; the gateway already refuses a weak pepper or password |
 
-The audit missed three things we found on the way: known weaknesses in the database driver, a text library and the agent's web framework; example orders that grew too old to refund once the demo had run for a few hours; and a privacy service that counted the host's processors as its own.
+The review missed three things we found on the way: known weaknesses in the database driver, a text library and the agent's web framework; example orders that grew too old to refund once the demo had run for a few hours; and a privacy service that counted the host's processors as its own.
 
 Still open and worth doing: held-out evals reviewed by people, invoices from providers, company sign-in, scheduled backups, and an outside security test.
