@@ -413,6 +413,12 @@ func (c *Console) queueRun(ctx context.Context, in newRun, automatic bool) (stri
 	} else if err != nil {
 		return "", err
 	}
+	if why, err := c.fits(ctx, in, items); err != nil || why != "" {
+		if err == nil {
+			err = problem(why)
+		}
+		return "", err
+	}
 	if n := len(items) * len(in.Versions) * len(in.Models); n > maxCalls {
 		return "", problem(fmt.Sprintf("That would make %d calls; the limit is %d.", n, maxCalls))
 	}
@@ -420,6 +426,38 @@ func (c *Console) queueRun(ctx context.Context, in newRun, automatic bool) (stri
 	err := c.Pool.QueryRow(ctx, "INSERT INTO eval_runs (slug, versions, models, dataset, items, revision, scoring, automatic) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text",
 		in.Slug, in.Versions, in.Models, in.Dataset, items, revision, scoringRules, automatic).Scan(&id)
 	return id, err
+}
+
+// fits checks that the cases give a prompt the variables it needs, before any call is
+// spent finding out.
+func (c *Console) fits(ctx context.Context, in newRun, items []Item) (string, error) {
+	rows, err := c.Pool.Query(ctx, "SELECT version, body FROM prompt_versions WHERE slug = $1 AND version = ANY($2)", in.Slug, in.Versions)
+	if err != nil {
+		return "", err
+	}
+	type version struct {
+		N    int
+		Body prompt.Version
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[version])
+	if err != nil {
+		return "", err
+	}
+	for _, v := range list {
+		for i, it := range items {
+			for name := range v.Body.Variables {
+				if _, ok := it.Variables[name]; !ok {
+					return fmt.Sprintf("Case %d has no %s, which version %d needs.", i+1, name, v.N), nil
+				}
+			}
+			for name := range it.Variables {
+				if v.Body.Variables[name] == "" {
+					return fmt.Sprintf("Case %d gives %s, which version %d does not use. Keep it as a note instead.", i+1, name, v.N), nil
+				}
+			}
+		}
+	}
+	return "", nil
 }
 
 func (c *Console) getRun(ctx context.Context, r *http.Request) (any, error) {

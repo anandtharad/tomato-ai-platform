@@ -1,6 +1,7 @@
 package console
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -93,5 +94,51 @@ func TestGate(t *testing.T) {
 	}
 	if k := c.Cells[0]; k.Accuracy != 0.4 || k.P50 != 100 || k.P95 != 190 {
 		t.Errorf("%+v", k)
+	}
+}
+
+func TestRules(t *testing.T) {
+	reply := `{"reply":"Sorry! ₹420 is on its way to you.","amount":420,"tags":["cold","late"],"order":{"items":[{"name":"Raita"}]},"extra":null}`
+	for _, x := range []struct {
+		want  string
+		got   string
+		right bool
+	}{
+		{`{"$contains":"refund"}`, "Your refund is on its way", true},
+		{`{"$contains":["refund","₹420"]}`, "Your refund is on its way", false},
+		{`{"$contains":"refund"}`, "There is no refund", false},
+		{`{"$any":["sorry","माफ़"]}`, "हमें माफ़ करें", true},
+		{`{"$not_contains":["guarantee","free"]}`, "We guarantee it", false},
+		{`{"$max_words":5}`, "one two three", true},
+		{`{"$max_words":2}`, "one two three", false},
+		{`{"$matches":"^OD-[0-9]{5}$"}`, "OD-77341", true},
+		{`{"$min":10,"$max":20}`, " 15 ", true},
+		{`{"$min":10}`, "many", false},
+		{`{"amount":{"$min":400,"$max":500},"reply":{"$contains":"₹420","$max_words":12}}`, reply, true},
+		{`{"amount":{"$max":400}}`, reply, false},
+		{`{"order.items.0.name":"raita"}`, reply, true},
+		{`{"order.items.1.name":"raita"}`, reply, false},
+		{`{"tags":{"$contains":"cold"}}`, reply, true},
+		{`{"amount":{"$one_of":[420,640]}}`, reply, true},
+		{`{"refund_id":{"$exists":false},"extra":{"$exists":false},"amount":{"$exists":true}}`, reply, true},
+		{`{"amount":{"$exists":false}}`, reply, false},
+	} {
+		var it Item
+		if err := json.Unmarshal([]byte(`{"expected":`+x.want+`}`), &it); err != nil {
+			t.Fatal(err)
+		}
+		if why := it.check(); why != "" {
+			t.Errorf("%s: %s", x.want, why)
+		}
+		if _, ok := score(it, x.got); ok != x.right {
+			t.Errorf("%s against %s: %v", x.want, x.got, ok)
+		}
+	}
+	for _, bad := range []string{`{"$containz":"x"}`, `{"$matches":"("}`, `{"a":{"$min":"5"}}`, `{"$contains":""}`, `{"$one_of":[]}`} {
+		var it Item
+		_ = json.Unmarshal([]byte(`{"expected":`+bad+`}`), &it)
+		if it.check() == "" {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }

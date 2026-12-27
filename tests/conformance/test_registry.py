@@ -259,3 +259,33 @@ def test_broken_json_still_costs_money(slug):
     assert finish(run)["status"] == "done"
     row = scored(slug, 1, ["openai/gpt-oss-20b"])["openai/gpt-oss-20b"]
     assert (row["cases"], row["correct"], row["bad_json"]) == (20, 0, 20) and row["cost"] > 0
+
+
+def test_cases_can_ask_for_more_than_an_exact_answer(slug):
+    add(slug, "ECHO Your refund of {{n}} rupees is coming", {"n": "number"})
+    case = lambda n, want, **kw: {"variables": {"n": n}, "expected": want, **kw}
+    api("PUT", f"datasets/{slug}", [case(420, {"$contains": ["refund", "420"], "$max_words": 8}, notes={"from": "Asha"}), case(5, {"$not_contains": "refund"}), case(7, {"$matches": "[0-9] rupees"}), case(9, {"$any": ["sorry", "coming"]})])
+    run = finish(api("POST", "runs", {"slug": slug, "versions": [1], "models": ["openai/gpt-oss-20b"], "dataset": slug})["id"])
+    assert [x["correct"] for x in run["results"]] == [True, False, True, True]
+    assert "Item 1" in api("PUT", f"datasets/{slug}", [case(1, {"$containz": "x"})], ok=False)["error"]
+
+
+def test_cases_that_do_not_fit_the_prompt_cost_no_calls(slug):
+    add(slug, "Hi {{name}}", {"name": "string"})
+    start = lambda: api("POST", "runs", {"slug": slug, "versions": [1], "models": ["openai/gpt-oss-20b"], "dataset": slug}, ok=False)["error"]
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": "x"}])
+    assert "Case 1 has no name" in start()
+    api("PUT", f"datasets/{slug}", [{"variables": {"name": "a", "city": "Pune"}, "expected": "x"}])
+    assert "gives city" in start() and "note" in start()
+
+
+def test_a_model_without_quota_does_not_hold_up_the_queue(slug):
+    add(slug, "ECHO right")
+    api("PUT", f"datasets/{slug}", [{"variables": {}, "expected": "right"}] * 10)
+    http("POST", "/_mode", {"provider": "together", "mode": "429"}, base=MOCK)
+    try:
+        run = api("POST", "runs", {"slug": slug, "versions": [1], "models": ["MiniMaxAI/MiniMax-M3.1-Flash", "openai/gpt-oss-20b"], "dataset": slug})["id"]
+        r = finish(run, 110)  # one case is tried for about a minute, the other nine once
+    finally:
+        http("POST", "/_mode", {"provider": "*"}, base=MOCK)
+    assert {(x["model"][:6], x["correct"], bool(x["error"])) for x in r["results"]} == {("openai", True, False), ("MiniMa", False, True)}

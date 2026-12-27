@@ -157,3 +157,4 @@ body.out { display: block; } body.out > aside, body.out > .page { display: none;
 #alerts { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 6px; } #alerts .state { align-items: baseline; } #alerts small { color: var(--ink-2); }
 details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 .cases.edit td { vertical-align: top; } .cases.edit textarea { width: 100%; min-width: 260px; font: inherit; } .cases.edit input { font: inherit; }
+dialog:has(table) { width: min(900px, 94vw); max-width: none; }

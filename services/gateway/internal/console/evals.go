@@ -38,6 +38,7 @@ type Item struct {
 	Variables map[string]any `json:"variables"`
 	Expected  any            `json:"expected"`
 	Match     string         `json:"match,omitempty"`
+	Notes     map[string]any `json:"notes,omitempty"` // columns kept for people; not sent and not marked
 }
 
 // scoringRules changes when the rules above do, so that results marked by different
@@ -56,6 +57,16 @@ func (it Item) check() string {
 	case map[string]any:
 		if len(want) == 0 {
 			return "expects no fields, which every reply would match"
+		}
+		if r, ok := ruleOf(want); ok {
+			return checkRule(r)
+		}
+		for _, v := range want {
+			if r, ok := ruleOf(v); ok {
+				if why := checkRule(r); why != "" {
+					return why
+				}
+			}
 		}
 		if it.Match != "" && it.Match != "only" {
 			return "has an unknown match; for an object it is empty or only"
@@ -202,6 +213,7 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			tries := maxTries
 			for i, item := range r.Items {
 				for _, v := range r.Versions {
 					if ctx.Err() != nil {
@@ -210,7 +222,10 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 					if have[spot{i, v, model}] {
 						continue
 					}
-					x := c.answer(ctx, token, r.Slug, v, model, item)
+					x, spent := c.answer(ctx, token, r.Slug, v, model, item, tries)
+					if spent {
+						tries = 1 // its quota is gone: ask once each from here, so other runs need not wait
+					}
 					if ctx.Err() != nil {
 						return
 					}
@@ -228,32 +243,34 @@ func (c *Console) answerAll(ctx context.Context, r *run) error {
 }
 
 const (
-	maxTries = 6
-	badJSON  = "(reply never matched the schema)"
+	maxTries    = 6
+	longWait    = 2 * time.Minute                       // a provider that asks for more has nothing left for today
+	rateLimited = "Every provider is rate limiting us." // as the gateway says it
+	badJSON     = "(reply never matched the schema)"
 )
 
-func (c *Console) answer(ctx context.Context, token, slug string, version int, model string, item Item) result {
+func (c *Console) answer(ctx context.Context, token, slug string, version int, model string, item Item, tries int) (out result, spent bool) {
 	body, err := json.Marshal(map[string]any{"model": model, "messages": []any{}, "tomato": map[string]any{
 		"prompt": map[string]any{"slug": slug, "version": version, "variables": item.Variables}, "fallback": false}})
 	if err != nil {
-		return result{Error: err.Error()}
+		return result{Error: err.Error()}, false
 	}
-	var out result
-	for try := range maxTries {
+	for try := range tries {
 		var wait time.Duration
-		if out, wait = c.ask(ctx, token, body); wait == 0 || try == maxTries-1 {
+		if out, wait = c.ask(ctx, token, body); wait == 0 || try == tries-1 || wait > longWait {
+			spent = wait > 0 && out.Error == rateLimited
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return out
+			return out, false
 		case <-time.After(min(wait<<try, 30*time.Second)):
 		}
 	}
 	if out.Error == "" {
 		out.Score, out.Correct = score(item, out.Output)
 	}
-	return out
+	return out, spent
 }
 
 // ask makes one call. A positive wait means it is worth trying again.
@@ -326,13 +343,20 @@ func score(it Item, got string) (float64, bool) {
 		}
 		return 0, false
 	}
+	if r, ok := ruleOf(it.Expected); ok { // about the whole reply
+		if holds(r, got, true) {
+			return 1, true
+		}
+		return 0, false
+	}
 	var have map[string]any
 	if json.Unmarshal([]byte(got), &have) != nil || len(fields) == 0 {
 		return 0, false
 	}
 	n := 0
 	for k, w := range fields {
-		if h, there := have[k]; there && equal(w, h) {
+		h, there := field(have, k)
+		if r, ok := ruleOf(w); ok && holds(r, h, there) || !ok && there && equal(w, h) {
 			n++
 		}
 	}

@@ -122,7 +122,7 @@ async function evals() {
 function datasets(sets) {
   const t = el("table");
   table(t, [["Name"], ["Cases", 1], ["Revision", 1], ["Tests by itself"]], sets.map((s) => el("tr", {}, el("td", {}, el("a", { href: "#dataset-" + s.name }, s.name)), num(count(s.size)), num(String(s.revision)), el("td", {}, s.prompts.length ? s.prompts.map((p, i) => [i ? ", " : "", el("a", { href: "#prompt-" + p }, p)]) : el("span", { class: "muted" }, "Nothing")))), "No test cases yet.");
-  return el("section", {}, el("div", { class: "head" }, el("div", {}, el("h2", {}, "Test cases"), el("p", { class: "sub" }, "What evals ask, and the answers they expect. Open one to read or change it.")), el("div", { class: "actions" }, only("runs", () => act("New test cases", newSet)))), el("div", { class: "scroll" }, t));
+  return el("section", {}, el("div", { class: "head" }, el("div", {}, el("h2", {}, "Test cases"), el("p", { class: "sub" }, "What evals ask, and the answers they expect. Open one to read or change it.")), el("div", { class: "actions" }, only("runs", () => act("Import a file", () => importCases())), only("runs", () => act("Paste JSON", newSet)))), el("div", { class: "scroll" }, t));
 }
 function newSet() {
   const name = el("input", { autocomplete: "off", placeholder: "e.g. refund_cases_july" }), json = el("textarea", { rows: "8", spellcheck: "false", placeholder: '[{"variables": {"complaint": "Cold food"}, "expected": {"decision": "full_refund"}}]' });
@@ -133,10 +133,13 @@ function newSet() {
 async function datasetPage(name) {
   const set = (await get("datasets")).find((s) => s.name === name);
   if (!set) throw new Error("There are no test cases with that name.");
-  const items = structuredClone(set.items), whole = items.every((i) => typeof i.expected !== "object"), may = can("runs"), keys = (part) => [...new Set(items.flatMap((i) => Object.keys((part === "expected" && whole ? null : i[part]) || {})))];
+  lastTested[name] = set.prompts[0];
+  const ruled = (x) => x && typeof x === "object" && Object.keys(x).some((k) => k[0] === "$");
+  const items = structuredClone(set.items), whole = items.every((i) => typeof i.expected !== "object" || ruled(i.expected)), may = can("runs"), keys = (part) => [...new Set(items.flatMap((i) => Object.keys((part === "expected" && whole ? null : i[part]) || {})))];
   const cols = [...keys("variables").map((k) => ["variables", k]), ...(whole ? [["expected", null]] : keys("expected").map((k) => ["expected", k]))];
   const at = (i, [part, k]) => (k === null ? i.expected : i[part]?.[k]), kind = cols.map((c) => { const v = items.map((i) => at(i, c)).find((x) => x !== undefined && x !== null); return typeof v; });
   const read = (text, type, label) => {
+    if (/^\s*\{\s*"\$/.test(text)) { try { return JSON.parse(text); } catch { throw new Error(`${label} has a rule that is not valid JSON.`); } }
     if (type === "number") { const n = Number(text); if (!text.trim() || Number.isNaN(n)) throw new Error(`${label} must be a number.`); return n; }
     if (type === "boolean") { if (!/^(true|false)$/i.test(text.trim())) throw new Error(`${label} must be true or false.`); return text.trim().toLowerCase() === "true"; }
     if (type === "object") return JSON.parse(text);
@@ -166,8 +169,8 @@ async function datasetPage(name) {
     await refresh(true); $("fresh").textContent = saved.revision === set.revision ? "Nothing had changed" : `Saved as revision ${saved.revision}`;
   };
   $("dataset").replaceChildren(el("a", { href: "#evals", class: "back" }, "← All evals"),
-    head(name, `Revision ${set.revision}. ${set.prompts.length ? "Tests each new version of " + set.prompts.join(" and ") + "." : "No prompt is tested on these by itself."}`, may ? act("Add a case", () => { body.append(line({ variables: {}, expected: whole ? "" : {} })); number(); body.lastChild.querySelector("textarea, input")?.focus(); body.lastChild.scrollIntoView({ block: "center" }); }) : null, may ? act("Save", save, "main") : null),
-    el("p", { class: "sub" }, el("span", { class: "total" }, ""), may ? ". Finished evals keep the cases they were run on. After a change, scores come from the new cases once you test again." : ""), el("div", { class: "scroll" }, t));
+    head(name, `Revision ${set.revision}. ${set.prompts.length ? "Tests each new version of " + set.prompts.join(" and ") + "." : "No prompt is tested on these by itself."}`, act("Download CSV", () => exportCases(set, "csv")), act("Download JSON", () => exportCases(set, "json")), may ? act("Import a file", () => importCases(name)) : null, may ? act("Add a case", () => { body.append(line({ variables: {}, expected: whole ? "" : {} })); number(); body.lastChild.querySelector("textarea, input")?.focus(); body.lastChild.scrollIntoView({ block: "center" }); }) : null, may ? act("Save", save, "main") : null),
+    el("p", { class: "sub" }, el("span", { class: "total" }, ""), may ? ". Finished evals keep the cases they were run on. After a change, scores come from the new cases once you test again." : ""), el("p", { class: "sub" }, "An expected value can be a rule instead, such as {\"$contains\": \"refund\"}, {\"$one_of\": [\"LATE\", \"QUALITY\"]}, {\"$min\": 1, \"$max\": 500}, {\"$matches\": \"^OD-\"} or {\"$max_words\": 40}."), el("div", { class: "scroll" }, t));
   number();
 }
 
@@ -230,7 +233,8 @@ async function runPage(id) {
   }
   $("run").replaceChildren(...parts.filter(Boolean));
 }
-const show = (x) => (x && typeof x === "object" ? Object.values(x).join(", ") : String(x));
+const said = (x) => (x && typeof x === "object" ? (Object.keys(x).some((k) => k[0] === "$") ? Object.entries(x).map(([k, v]) => `${k.slice(1).replaceAll("_", " ")} ${[v].flat().join(" | ")}`).join(", ") : JSON.stringify(x)) : String(x));
+const show = (x) => (x && typeof x === "object" && !Object.keys(x).some((k) => k[0] === "$") ? Object.values(x).map(said).join(", ") : said(x));
 function short(output, want) { // for JSON, show only the fields that were tested
   try { const o = JSON.parse(output); return want && typeof want === "object" ? Object.keys(want).map((k) => o[k] ?? "missing").join(", ") : output.slice(0, 160); } catch { return output.slice(0, 160) || "Empty reply"; }
 }

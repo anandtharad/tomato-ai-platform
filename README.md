@@ -178,6 +178,21 @@ Missing, extra or wrongly typed variables are a 400. The version used is in the 
 
 Evals run the same cases through several versions and models, with fallback off, and report accuracy, latency, cost and cost per right answer. A case is right when the whole reply, or every listed field, is what was expected; `"match": "contains"` asks only that a text appear, and "not approved" does not contain "approved".
 
+Test cases are read, edited, imported and downloaded on the dashboard, under **Evals → Test cases**. An import takes CSV or JSON with any column names: you say which columns are inputs, expected answers or notes. Fields are not limited. Anything the prompt takes can be an input, and any field of the reply can be checked, by a path such as `order.items.0.name` if it is nested. Where exact answers do not fit, a rule can stand in, for a field or the whole reply:
+
+| Rule | Holds when the reply |
+|---|---|
+| `{"$contains": ["refund", "₹420"]}` | has all of these |
+| `{"$any": ["sorry", "माफ़"]}` | has at least one |
+| `{"$not_contains": "guarantee"}` | has none |
+| `{"$one_of": ["LATE", "QUALITY"]}` | is one of these |
+| `{"$min": 1, "$max": 500}` | is a number in the range |
+| `{"$matches": "^OD-"}` | matches the expression |
+| `{"$min_words": 5, "$max_words": 40}` | is this long |
+| `{"$exists": false}` | leaves the field out |
+
+Cases that do not fit the prompt's variables are refused before any call is made.
+
 Going live needs at least 20 cases, and a new version that comes out ahead of the live one in 95% of 10,000 repeated draws from them (more when several are tried at once), or that is cheaper and at worst 5 points less accurate. That is a rule of thumb about these cases, not a probability of being better in general. Otherwise a person must give a reason, which is kept. A change reaches every gateway in under a second, with no deploy.
 
 ### Which model gets a prompt
