@@ -45,7 +45,7 @@ To try the parts that change things, run it locally with `make env mock`: sign i
 | Bonus | A/B routing with live metrics | Live; quality needs apps to send scores; tested with simulated providers only |
 | Bonus | Hindi personal data | Live. Numbers in any Indian script; names in strict mode, not measured on a large Hindi set |
 
-How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md). How AI was used to build it is in [docs/AI_USAGE.md](docs/AI_USAGE.md).
+How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md). How AI was used to build it is in the [AI usage log](#ai-usage-log).
 
 ## What happens to a request
 
@@ -275,6 +275,17 @@ The missing one was told that every provider was rate limiting us. One free acco
 Memory afterwards was 285 MB. The p95 is the 30 ms the cache may spend on a question when busy.
 
 [docs/SCALING.md](docs/SCALING.md) has the load tests, what was slow and what breaks next. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) answers the four design questions.
+
+## AI usage log
+
+AI did most of the typing. A person set the direction, made the decisions, and is answerable for the result.
+
+| Tool | Used for |
+|---|---|
+| Claude Code | planning, nearly all of the code, tests, documents, load tests and fixes |
+| ChatGPT | one outside audit of the repository |
+
+What the person decided, how the AI's work was checked, and the mistakes it made are in [docs/AI_USAGE.md](docs/AI_USAGE.md).
 
 ## Limits
 
