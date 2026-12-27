@@ -22,7 +22,7 @@ def fallback_message(done):
 def resolve(client, shop, order_id, complaint, fail_providers=()):
     """Yields events for the page and ends with one 'done' event."""
     shop.freshen(order_id)
-    tools, run = Tools(shop, order_id), "refund-" + uuid.uuid4().hex[:12]
+    tools, run = Tools(shop, order_id, complaint), "refund-" + uuid.uuid4().hex[:12]
     history, calls, text = [], [], ""
     extra = {"tomato": {"conversation_id": run, "restore_pii": True, "prompt": {"slug": PROMPT, "variables": {"order_id": order_id, "complaint": complaint}}}}
     headers = {"X-Tomato-Chaos": "fail-provider=" + ",".join(fail_providers)} if fail_providers else {}
@@ -76,6 +76,10 @@ def resolve(client, shop, order_id, complaint, fail_providers=()):
     except openai.APIError:
         problem = "The model stopped part-way."
     done = shop.outcome(order_id)
+    if tools.unsafe and (not done["ticket"] or done["ticket_closed"]):
+        tools.escalate_to_human(f"Possible safety problem. Complaint: {complaint}")  # whether or not the model did
+        done = shop.outcome(order_id)
+        text = ""  # what it wrote did not know that a person has the case
     if problem or not text.strip():
         # Whatever goes wrong, the customer gets an answer and a person gets the case.
         if not done["refund_inr"] and (not done["ticket"] or done["ticket_closed"]):

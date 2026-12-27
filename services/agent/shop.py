@@ -134,11 +134,30 @@ class Refused(Exception):
     """The rules do not allow this. The text goes back to the model."""
 
 
-class Tools:
-    """The only things the model can do, all tied to one order."""
+# Signs of illness, a reaction, or something in the food that is not food. A model once
+# called glass in a salad a quality problem and refunded it, so this is not left to one.
+# It is meant to catch too much: the cost is that a person reads a harmless complaint.
+SAFETY = re.compile(r"""
+    \b(?: glass | insects? | bugs? | cockroach\w* | roach\w* | flies | worms? | maggots? | lizards? | rats? | mouse | mice | ants? | hairs? | plastic | metal | wire | staples? | nails? | pins? | blades? | stones?(?!\ cold) | pebbles? | blood | bandaids? | band-aids?
+      | mou?ld\w* | fung\w+ | poison\w* | allerg\w* | anaphyla\w* | swell\w* | swollen | rash\w* | itch\w* | hives | fevers? | vomit\w* | throw(?:ing|n)?\ up | threw\ up | nause\w* | diarrh\w* | dizz\w* | faint\w* | sick\w* | ill | illness | unwell
+      | hospital\w* | doctor\w* | ambulance | chok\w* | burn(?:ed|t)\ (?:my|her|his|our)\b | (?:stomach|tummy|belly)\ ?(?:ache|aches|pain|pains|upset|cramps?) | can(?:'?t|not)\ breathe | broken\ tooth | tooth\ broke
+      | kee?d[ae] | kid[ae] | makkh?i\w* | cockroch | baal | kaa?nch | patthar | keel | ulti\w* | bimaa?r | beemaa?r | bukhaa?r | pet\ (?:me\ |mein\ )?(?:dard|kharab) | zeher | chakkar | sujan | khujli )\b
+    | कीड़\S* | कॉकरोच | मक्खी | बाल\s | कांच | काँच | पत्थर | प्लास्टिक | कील | उल्टी | बीमार | बुखार | पेट\ ?(?:में\ )?(?:दर्द|खराब|ख़राब) | एलर्जी | सूज\S* | चक्कर | ज़हर | जहर | खुजली | अस्पताल | डॉक्टर""", re.I | re.X)
 
-    def __init__(self, shop, order_id):
-        self.shop, self.order_id = shop, order_id
+
+def unsafe(complaint):
+    return SAFETY.search(complaint + " ") is not None
+
+
+class Tools:
+    """The only things the model can do, all tied to one order and one complaint."""
+
+    def __init__(self, shop, order_id, complaint=""):
+        self.shop, self.order_id, self.unsafe = shop, order_id, unsafe(complaint)
+
+    def _safe(self):
+        if self.unsafe:
+            raise Refused("This complaint may be about safety, so no money can be given automatically. Call escalate_to_human now, and tell the customer a person will look into it.")
 
     def call(self, name, args):
         fn = {"get_order": self.get_order, "get_refund_history": self.get_refund_history, "search_policy": self.search_policy,
@@ -181,6 +200,7 @@ class Tools:
         return {"policies": [{"title": t, "text": x} for t, x in ranked[:3]]}
 
     def issue_refund(self, reason, items=None):
+        self._safe()
         o, bought = self._row(), self._items()
         total, hours = sum(i["price"] for i in bought), (self.shop.now() - o["delivered"]) / 3600
         if reason in ("QUALITY", "MISSING_ITEM"):
@@ -219,6 +239,7 @@ class Tools:
         return {"refunded_inr": amount, "arrives": "3 to 5 working days"}
 
     def offer_credit(self, amount_inr, problem):
+        self._safe()
         if problem not in ("LATE", "QUALITY", "SERVICE"):
             raise Refused("Credit is only for a real problem with the food, the delivery or the service. A change of mind gets none.")
         if problem == "LATE" and self._row()["late"] < SOME_DELAY:

@@ -53,7 +53,7 @@ In December 2026 a static audit of this repository listed leads to verify. Each 
 | OBS-04, 06 | Goals, alerts, runbook | Missing | Added |
 | AGENT-01 | Records in memory | True | Fixed with `DATABASE_URL` |
 | AGENT-02 | Credit and refund on one order; limits in a race | True: ₹99 and then ₹68 | Fixed: one transaction |
-| AGENT-03 | The model decides money | No: code does | Unchanged |
+| AGENT-03 | The model decides money | Partly: code set the amount, but trusted the model on whether a complaint was about safety | Fixed: code spots illness and foreign objects itself, gives no money, and always calls a person |
 | AGENT-04 | Simulated refunds | True | Said on the page |
 | AGENT-05 | Tickets go nowhere | True | A list to work through, and an optional chat message |
 | AGENT-06 | A new team at every restart | True | Limited by the hook; set `TOMATO_API_KEY` to avoid it |

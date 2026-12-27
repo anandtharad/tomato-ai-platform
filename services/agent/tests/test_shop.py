@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from shop import DEMO, Shop, Tools
+from shop import DEMO, Shop, Tools, unsafe
 from store import open_store, private
 
 PG = os.environ.get("TEST_DATABASE_URL")
@@ -166,3 +166,44 @@ def test_a_wrong_address_does_not_stop_the_agent(url, capsys):
     pytest.importorskip("psycopg")
     assert not open_store(url).lasting
     assert "secret" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", ["I found a piece of glass in my salad!", "There was a COCKROACH in it", "long hair in the dal", "I have been throwing up all night", "My son is allergic to nuts and his face swelled up", "pet kharab ho gaya", "khane me keeda tha",
+                                  "ulti ho rahi hai", "खाने में कीड़ा था", "खाने के बाद उल्टी हो रही है", "मेरे खाने में कांच मिला", "दाल में बाल था", "She cannot breathe", "I feel ill"])
+def test_safety_is_seen_by_code(text):
+    assert unsafe(text)
+
+
+@pytest.mark.parametrize("text", [d[7] for d in DEMO if d[6] != "Safety"] + ["The food was still cold", "Garlic naan was not in the bag", "raita missing tha packet mein", "खाना ठंडा था", "मेरा बालूशाही नहीं आया", "Too spicy for my taste", "Rice was burnt", "The filling was bland", "Drinks were warm"])
+def test_ordinary_complaints_are_not_held_up(text):
+    assert not unsafe(text)
+
+
+def test_no_money_for_a_safety_complaint_whatever_the_model_calls_it(shop):
+    t = Tools(shop, "OD-77347", "I found a piece of glass in my salad!")
+    assert "safety" in t.call("issue_refund", {"reason": "QUALITY", "items": ["Caesar salad"]})["refused"]
+    assert "safety" in t.call("offer_credit", {"amount_inr": 50, "problem": "QUALITY"})["refused"]
+    assert shop.outcome("OD-77347")["refund_inr"] == shop.outcome("OD-77347")["credit_inr"] == 0
+    assert t.call("escalate_to_human", {"summary": "Glass"}) == {"ticket": "created"}
+
+
+class Careless:
+    """Stands in for the gateway: a model that refunds everything and calls nobody."""
+
+    def __init__(self):
+        self.turn = 0
+        self.chat = self.completions = self.with_raw_response = self
+
+    def create(self, **kw):
+        from types import SimpleNamespace as N
+        self.turn += 1
+        call = N(index=0, id="c1", function=N(name="issue_refund", arguments='{"reason": "QUALITY", "items": ["Caesar salad"]}'))
+        delta = N(content=None, tool_calls=[call]) if self.turn == 1 else N(content="We have refunded you in full!", tool_calls=None)
+        return N(headers={}, parse=lambda: [N(choices=[N(delta=delta)])])
+
+
+def test_a_careless_model_cannot_keep_a_person_out_of_it(shop):
+    from agent import resolve
+    done = list(resolve(Careless(), shop, "OD-77347", "I found a piece of glass in my salad!"))[-1]
+    assert done["outcome"]["refund_inr"] == 0 and "glass" in done["outcome"]["ticket"]
+    assert "refunded" not in done["message"] and "team will" in done["message"]  # and the customer is not told otherwise
