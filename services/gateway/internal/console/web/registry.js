@@ -129,6 +129,7 @@ function newSet() {
   openForm("New test cases", "Paste a list of cases: the prompt's variables, and the answer you expect. You can add more afterwards. A prompt needs at least 20 before it can go live on them.", el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, field("Name", name), field("Cases, as JSON", json),
     el("div", { class: "row" }, act("Save", async () => { let items; try { items = JSON.parse(json.value); } catch { throw new Error("That is not valid JSON."); } await get("datasets/" + encodeURIComponent(name.value.trim()), { method: "PUT", body: items }); closeForm(); location.hash = "dataset-" + name.value.trim(); }, "main"))));
 }
+const MEANS = { hours_since_delivery: "When they complained", minutes_late: "Past the promised time", minutes_left: "Until it arrives" }; // names that puzzle people
 // Each variable and each expected field is a column. A cell keeps the type its column has.
 async function datasetPage(name) {
   const set = (await get("datasets")).find((s) => s.name === name);
@@ -153,7 +154,9 @@ async function datasetPage(name) {
   };
   const number = () => { rows.forEach((r, i) => (r.tr.firstChild.textContent = i + 1)); $("dataset").querySelector(".total").textContent = `${rows.length} cases`; };
   const body = el("tbody", {}, items.map(line));
-  t.append(el("thead", {}, el("tr", {}, el("th", {}, "#"), cols.map(([part, k]) => el("th", {}, part === "expected" ? `Expect${k ? ": " + k.replaceAll("_", " ") : "ed"}` : k.replaceAll("_", " "))), may ? el("th", {}) : null)), body);
+  const given = cols.filter(([part]) => part === "variables").length, title = (k) => { const w = k.replaceAll("_", " "); return w[0].toUpperCase() + w.slice(1); };
+  t.append(el("thead", {}, el("tr", { class: "parts" }, el("th", {}), given ? el("th", { colspan: given }, "What the AI is given") : null, el("th", { colspan: cols.length - given }, "The right answer"), may ? el("th", {}) : null),
+    el("tr", {}, el("th", {}, "Case"), cols.map(([, k]) => el("th", {}, k === null ? "Reply" : title(k), MEANS[k] ? el("small", {}, MEANS[k]) : null)), may ? el("th", {}) : null)), body);
   const save = async () => {
     const next = rows.map((r, n) => {
       const out = structuredClone(r.item); out.variables ||= {};
@@ -170,7 +173,7 @@ async function datasetPage(name) {
   };
   $("dataset").replaceChildren(el("a", { href: "#evals", class: "back" }, "← All evals"),
     head(name, `Revision ${set.revision}. ${set.prompts.length ? "Tests each new version of " + set.prompts.join(" and ") + "." : "No prompt is tested on these by itself."}`, act("Download CSV", () => exportCases(set, "csv")), act("Download JSON", () => exportCases(set, "json")), may ? act("Import a file", () => importCases(name)) : null, may ? act("Add a case", () => { body.append(line({ variables: {}, expected: whole ? "" : {} })); number(); body.lastChild.querySelector("textarea, input")?.focus(); body.lastChild.scrollIntoView({ block: "center" }); }) : null, may ? act("Save", save, "main") : null),
-    el("p", { class: "sub" }, el("span", { class: "total" }, ""), may ? ". Finished evals keep the cases they were run on. After a change, scores come from the new cases once you test again." : ""), el("p", { class: "sub" }, "An expected value can be a rule instead, such as {\"$contains\": \"refund\"}, {\"$one_of\": [\"LATE\", \"QUALITY\"]}, {\"$min\": 1, \"$max\": 500}, {\"$matches\": \"^OD-\"} or {\"$max_words\": 40}."), el("div", { class: "scroll" }, t));
+    el("p", { class: "sub" }, el("span", { class: "total" }, ""), may ? ". Each row is one practice question: the AI is given the first columns, and its reply is marked against the right answer. Finished evals keep the cases they were run on. After a change, scores come from the new cases once you test again." : ""), el("p", { class: "sub" }, "An expected value can be a rule instead, such as {\"$contains\": \"refund\"}, {\"$one_of\": [\"LATE\", \"QUALITY\"]}, {\"$min\": 1, \"$max\": 500}, {\"$matches\": \"^OD-\"} or {\"$max_words\": 40}."), el("div", { class: "scroll" }, t));
   number();
 }
 
