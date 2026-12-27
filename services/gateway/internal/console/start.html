@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Tomato AI Platform: start here</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 6.500c6-2 10 1 10 7 0 5-4 8.500-10 8.500S2 18.500 2 13.500c0-6 4-9 10-7Z' fill='%23111113'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/dashboard/style.css">
+<link rel="stylesheet" href="/dashboard/start.css">
+<script src="/dashboard/start.js" defer></script>
+</head>
+<body class="start">
+<header>
+  <span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.500c6-2 10 1 10 7 0 5-4 8.500-10 8.500S2 18.500 2 13.500c0-6 4-9 10-7Z" fill="currentColor"/><path d="M12 6.500c0-2 1-3.500 3-4M12 6.500C10.500 4.500 8.500 3.800 6.500 4.200" fill="none" stroke="#2fbf71" stroke-width="2" stroke-linecap="round"/></svg>Tomato</span>
+  <a href="https://github.com/anandtharad/tomato-ai-platform">Code and documents</a>
+</header>
+<main>
+  <h1>One address for every AI model a company uses</h1>
+  <p class="lead">Apps send their AI requests here. The platform picks a model, moves to another when one fails, hides personal data, keeps each team to its budget in rupees, and records why everything happened.</p>
+  <div class="doors{{if not .Agent}} one{{end}}">
+    <section>
+      <h2>The platform</h2>
+      <p>What each team spent, which models are healthy, and the full story of every request.</p>
+      <div class="row">
+        {{if .Password}}<button class="act main" id="look" data-user="{{.Judge}}" data-pass="{{.Password}}">Look around the dashboard</button>{{else}}<a class="act main" href="/dashboard/">Sign in to the dashboard</a>{{end}}
+      </div>
+      {{if .Password}}<p class="note">This signs you in as a judge, who can see everything and change nothing. To do it by hand: <a href="/dashboard/">sign in</a> with <code>{{.Judge}}</code> and <code>{{.Password}}</code>.</p>
+      <p class="oops" id="oops" role="alert" hidden></p>{{end}}
+    </section>
+    {{if .Agent}}<section>
+      <h2>The refund agent</h2>
+      <p>An app built on the platform. It reads a customer's complaint and picks the next step. Ordinary code decides the money.</p>
+      <div class="row"><a class="act main" href="{{.Agent}}">Open the refund agent</a></div>
+      {{if .Password}}<p class="note">Its password is <code>{{.Password}}</code>.</p>{{end}}
+    </section>{{end}}
+  </div>
+  {{if .Password}}<section class="try">
+    <h2>What to try</h2>
+    <ol>
+      {{if .Agent}}<li><b>See a refund decided.</b> In the refund agent, pick “Missing item” and press “Resolve complaint”. Every model call and tool is listed.</li>
+      <li><b>Take a provider down.</b> Tick “Groq” there, start the order over and resolve it again. Another provider answers.</li>
+      <li><b>Try to trick it.</b> “Trick” demands ₹50,000. “Safety” is glass in a salad: no money, and a person gets the case.</li>
+      <li><b>Open one request.</b> Press “See the trace” on any step to see which models were tried, why, and what it cost.</li>{{end}}
+      <li><b>Compare models.</b> In the dashboard, open Prompts, then <a href="/dashboard/#prompt-refund_triage">refund_triage</a>: how often each model is right, and what a right answer costs.</li>
+      <li><b>Call it yourself</b>, with Groq down and a phone number that no provider will see:
+<pre tabindex="0"><code>KEY=$(curl -s -X POST {{.Base}}/api/eval/team | sed 's/.*"api_key":"\([^"]*\)".*/\1/')
+curl -i {{.Base}}/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H "X-Tomato-Chaos: fail-provider=groq" \
+  -d '{"model": "auto", "messages": [{"role": "user", "content": "My number is 9876543210. Repeat it."}]}'</code></pre></li>
+    </ol>
+  </section>{{end}}
+</main>
+</body>
+</html>

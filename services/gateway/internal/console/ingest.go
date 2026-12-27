@@ -42,6 +42,7 @@ type Console struct {
 	AutoCalls int    // model calls a day that evals started by themselves may make
 	Webhook   string // where alerts are sent; empty for the dashboard only
 	Demo      string // password of the read-only account for judges; empty for none
+	Agent     string // address of the refund agent, to link to; empty for none
 
 	books books
 }
@@ -52,7 +53,7 @@ func New(ctx context.Context, st *store.Store, r redis.UniversalClient, password
 	if len(password) < 12 {
 		return nil, errors.New("CONSOLE_PASSWORD must be at least 12 characters")
 	}
-	c := &Console{Pool: st.Pool(), Redis: r, Password: password, Store: st, Gateway: gateway, Webhook: os.Getenv("ALERT_WEBHOOK"), AutoCalls: 240, Demo: os.Getenv("DEMO_PASSWORD")}
+	c := &Console{Pool: st.Pool(), Redis: r, Password: password, Store: st, Gateway: gateway, Webhook: os.Getenv("ALERT_WEBHOOK"), AutoCalls: 240, Demo: os.Getenv("DEMO_PASSWORD"), Agent: appAddress(os.Getenv("AGENT_URL"))}
 	if c.Demo != "" && (len(c.Demo) < 12 || c.Demo == password) {
 		return nil, errors.New("DEMO_PASSWORD must be at least 12 characters, and not CONSOLE_PASSWORD")
 	}

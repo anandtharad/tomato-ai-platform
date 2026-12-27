@@ -2,7 +2,7 @@
 
 One OpenAI-compatible endpoint in front of six LLM providers, with routing, fallback, circuit breaking, rate limits and ₹ budgets per team.
 
-**Live:** [dashboard](https://tomato-ai-platform-production-f8ed62e1.up.railway.app/dashboard/) and [refund agent](https://agent-production-03686743.up.railway.app), running on Groq, Gemini and OpenRouter. All six providers are checked in simulation. What it does not do is under [What is not built](#what-is-not-built).
+**Live: [start here](https://tomato-ai-platform-production-f8ed62e1.up.railway.app).** One page leads to the [dashboard](https://tomato-ai-platform-production-f8ed62e1.up.railway.app/dashboard/) and the [refund agent](https://agent-production-03686743.up.railway.app), with sign-ins and what to try. They are running on Groq, Gemini and OpenRouter. All six providers are checked in simulation. What it does not do is under [What is not built](#what-is-not-built).
 
 ## Run it
 
@@ -20,6 +20,7 @@ For real providers, add at least two keys to `infra/.env` and run `make up`. Set
 
 | | Address | Sign in |
 |---|---|---|
+| Start page | [the bare address](https://tomato-ai-platform-production-f8ed62e1.up.railway.app) | none; one press there signs you in to the dashboard as a judge |
 | Gateway | `https://tomato-ai-platform-production-f8ed62e1.up.railway.app` | make a key: `curl -X POST <address>/api/eval/team` |
 | Dashboard | [/dashboard/](https://tomato-ai-platform-production-f8ed62e1.up.railway.app/dashboard/) | `judge` / `tomato-judge-2026`, which can look at everything and change nothing |
 | Refund agent | [agent-production-03686743.up.railway.app](https://agent-production-03686743.up.railway.app) | `tomato-judge-2026` |

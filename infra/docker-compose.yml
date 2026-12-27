@@ -54,6 +54,7 @@ services:
       LEDGER: ${LEDGER:-on}
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      AGENT_URL: /agent/
       AUTO_EVAL_CALLS_PER_DAY: ${AUTO_EVAL_CALLS_PER_DAY:-240}
       KEY_PEPPER: ${KEY_PEPPER}
       GATEWAY_URL: http://gateway:8080

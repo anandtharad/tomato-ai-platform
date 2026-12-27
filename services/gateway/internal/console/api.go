@@ -28,6 +28,7 @@ func (c *Console) Handler() http.Handler {
 	files, _ := fs.Sub(web, "web")
 	mux := http.NewServeMux()
 	mux.Handle("GET /dashboard/", http.StripPrefix("/dashboard/", http.FileServerFS(files)))
+	mux.HandleFunc("GET /dashboard/start", c.start)
 	mux.HandleFunc("GET /dashboard/api/overview", c.overview)
 	mux.HandleFunc("GET /dashboard/api/ledger", c.ledger)
 	mux.HandleFunc("GET /dashboard/api/traces", c.traces)

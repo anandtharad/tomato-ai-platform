@@ -482,6 +482,7 @@ async function boot() {
   $("me-name").textContent = me.name; $("me-role").textContent = me.team ? `${ROLES[me.role]}, ${me.team}` : ROLES[me.role];
   $("pw").hidden = !me.own_password;
   document.querySelectorAll("nav a").forEach((a) => (a.hidden = !me.sees.includes(a.dataset.area)));
+  if (me.agent) { $("to-agent").href = me.agent; $("to-agent").hidden = false; }
   if (me.must_change) return passwordForm();
   await refresh();
   if (sessionStorage.getItem("switched")) { sessionStorage.removeItem("switched"); $("fresh").textContent = `Now signed in as ${me.name}, from another tab`; }

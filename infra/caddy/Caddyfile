@@ -1,6 +1,6 @@
 {$SITE_ADDRESS} {
 	header -Server
-	redir / /dashboard/
+	rewrite / /dashboard/start
 	redir /dashboard /dashboard/
 	reverse_proxy /dashboard/* console:8080
 	redir /agent /agent/

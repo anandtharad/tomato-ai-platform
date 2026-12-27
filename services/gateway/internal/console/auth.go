@@ -330,7 +330,7 @@ func (c *Console) authRoutes(mux *http.ServeMux, handle func(string, func(contex
 		if u.may(http.MethodPost, "/dashboard/mcp") {
 			sees = append(sees, "mcp")
 		}
-		return map[string]any{"email": u.Email, "name": u.Name, "role": u.Role, "team": u.Team, "must_change": u.MustChange, "own_password": u.ID != "", "can": can, "sees": sees}, nil
+		return map[string]any{"email": u.Email, "name": u.Name, "role": u.Role, "team": u.Team, "must_change": u.MustChange, "own_password": u.ID != "", "can": can, "sees": sees, "agent": c.Agent}, nil
 	})
 	handle("POST /dashboard/api/me/password", c.changePassword)
 	handle("GET /dashboard/api/people", func(ctx context.Context, _ *http.Request) (any, error) {

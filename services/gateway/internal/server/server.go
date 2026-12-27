@@ -125,7 +125,9 @@ func (s *Server) Handler() http.Handler {
 	if s.Console != nil {
 		mux.Handle("/dashboard/", s.Console)
 		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "/dashboard/", http.StatusFound) // for people who open the bare address
+			page := r.Clone(r.Context()) // for people who were given only the bare address
+			page.URL.Path = "/dashboard/start"
+			s.Console.ServeHTTP(w, page)
 		})
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

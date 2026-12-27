@@ -44,9 +44,12 @@ def test_the_agents_prompt_is_the_one_for_its_tools():
     assert came["forced"] and came["who"] == "" and "release" in came["reason"]  # on record as made without an eval
 
 
-def test_the_bare_address_leads_to_the_dashboard():
+def test_the_bare_address_says_what_there_is():
     status, _, page = http("GET", "/")
-    assert status == 200 and "<html" in page
+    assert status == 200 and "/dashboard/" in page and "/v1/chat/completions" in page
+    assert "tomato-judge-2026" in page and PASSWORD not in page  # only the one that is meant to be published
+    if http("GET", "/agent/healthz")[0] == 200:  # everything can be found from this one address
+        assert 'href="/agent/"' in page and api("GET", "me")["agent"] == "/agent/"
     assert http("GET", "/nope")[0] == 404
 
 

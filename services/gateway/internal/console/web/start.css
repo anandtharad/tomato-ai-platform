@@ -1,0 +1,14 @@
+body.start { display: block; } body.start::before { content: ""; display: block; height: 5px; background: var(--spectrum); }
+.start header, .start main { width: min(1080px, 100% - 40px); margin-inline: auto; max-width: none; padding: 0; }
+.start header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-block: 24px; } .start header .brand { padding: 0; }
+.start h1 { font-size: clamp(34px, 5.6vw, 60px); line-height: 1.04; font-weight: 600; max-width: 17ch; margin: clamp(20px, 5vw, 56px) 0 18px; text-wrap: balance; }
+.start .lead { font-size: 20px; line-height: 1.45; max-width: 62ch; margin: 0 0 40px; color: var(--ink-2); }
+.start .doors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-block: 1px solid var(--line); } .start .doors.one { grid-template-columns: minmax(0, 1fr); }
+.start .doors section { margin: 0; padding: 32px 0 34px; } .start .doors section + section { border-left: 1px solid var(--line); padding-left: 40px; } .start .doors section:first-child { padding-right: 40px; }
+.start h2 { font-size: 28px; line-height: 1.1; margin: 0 0 8px; } .start .doors p { margin: 0; max-width: 46ch; } .start .doors .row { margin: 20px 0 16px; }
+.start .act { display: inline-block; padding: 14px 22px; font-size: 18px; text-decoration: none; } .start .doors .note { color: var(--ink-2); } .start .doors .oops { color: var(--bad-ink); font-weight: 600; margin-top: 10px; }
+.start code { font-family: var(--mono); font-size: .9em; color: var(--ink); overflow-wrap: anywhere; } .start .note code { background: var(--soft); border-radius: 6px; padding: 2px 6px; }
+.start .try { margin: 0; padding: 40px 0 64px; } .start ol { margin: 20px 0 0; padding: 0 0 0 1.4em; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; } .start ol li { min-width: 0; max-width: 78ch; padding-left: 6px; line-height: 1.5; } .start ol b { font-weight: 600; } .start ol li::marker { color: var(--ink-2); }
+.start pre { background: var(--soft); border-radius: 12px; padding: 16px 18px; margin: 12px 0 0; overflow-x: auto; line-height: 1.55; } .start pre code { font-size: 14px; overflow-wrap: normal; }
+@media (max-width: 760px) { .start .doors { grid-template-columns: minmax(0, 1fr); } .start .doors section, .start .doors section:first-child, .start .doors section + section { padding: 26px 0; } .start .doors section + section { border-left: 0; border-top: 1px solid var(--line); } .start .act { width: 100%; text-align: center; } .start .lead { font-size: 18px; } }
+.start ol li:last-child { max-width: none; }
