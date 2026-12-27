@@ -144,6 +144,7 @@ def test_other_sites_cannot_act():
 def test_the_agent_has_a_sign_in_page():
     status, _, text = http("GET", "/agent/")
     assert status == 401 and 'type="password"' in text and http("GET", "/agent/api/orders")[0] == 401
+    assert 'type="password"' in http("GET", "/agent/login")[2]  # reloaded after a failed sign-in
 
     class Stay(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a):

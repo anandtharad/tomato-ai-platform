@@ -54,6 +54,8 @@ Nothing to set up. The gateway's image holds three small models: one for the cac
 - `AUTO_EVAL_CALLS_PER_DAY` on the gateway limits the evals that new prompt versions start by themselves; 0 turns them off.
 - Backups are not automatic. See [RUNBOOK.md](RUNBOOK.md#backups).
 
+An update starts the new copy beside the old one, which gets 30 seconds to finish what it is doing (`overlapSeconds` and `drainingSeconds` in each `railway.json`). Railway's own default is none.
+
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 
 **Free provider quotas are small.** On 2026-12-25 Groq's free tier reported 100 requests per model per day, and OpenRouter documents 50 a day in total. When a quota runs out the gateway moves to the next model, but a long test run can exhaust them all.

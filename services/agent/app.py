@@ -116,6 +116,11 @@ def index(request: Request, c: HTTPBasicCredentials | None = Depends(basic)):
     return FileResponse("web/index.html") if signed_in(request, c) else login_page(401)
 
 
+@app.get("/login")
+def login_address():
+    return RedirectResponse("./", 303)  # opened or reloaded by hand; the sign-in page is the front page
+
+
 @app.post("/login")
 async def login(request: Request):
     form = parse_qs((await request.body())[:4096].decode(errors="replace"))
