@@ -23,6 +23,7 @@ Since 2026-12-27 each call is written to Postgres before it is made. The same ma
 
 | Streams at once | A reply lasts | Without the ledger, p95 | With it, p95 | Replies a second |
 |---|---|---|---|---|
+| 50 (made-up questions) | 1.2 s | 1.1 ms | 2.9 ms | 41 |
 | 50 (bank questions, cache on) | 0.5 s | 2 to 5 ms | 4 to 8 ms | 102 |
 | 400 | 0.5 s | 3.3 ms | 10.2 ms | 807 |
 | 500 | 1.2 s | not measured | 5.8 ms | 408 |
