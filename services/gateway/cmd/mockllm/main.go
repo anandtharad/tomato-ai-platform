@@ -17,8 +17,10 @@ import (
 )
 
 var (
-	mu    sync.Mutex
-	modes = map[string]string{} // provider → ok, 429, 500, 401, hang, abort, silent_mid, bad400
+	mu sync.Mutex
+	// provider → ok, 429, 500, 401, hang, abort, silent_mid, bad400, overloaded (says so in
+	// a stream it has begun), usage_text, usage_negative, usage_huge, usage_none
+	modes = map[string]string{}
 	hits  = map[string]int{}
 	last  = map[string]json.RawMessage{}
 )
@@ -178,10 +180,14 @@ func serve(w http.ResponseWriter, r *http.Request, anthropic bool, delay int) {
 	}
 	if b["stream"] != true {
 		_ = json.NewEncoder(w).Encode(obj{"choices": []obj{{"index": 0, "finish_reason": finish,
-			"message": obj{"role": "assistant", "content": strings.Join(words, " ")}}}, "usage": usage(in, out)})
+			"message": obj{"role": "assistant", "content": strings.Join(words, " ")}}}, "usage": usage(mode, in, out)})
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
+	if mode == "overloaded" {
+		fmt.Fprint(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\n")
+		return
+	}
 	fl := w.(http.Flusher)
 	send := func(event string, v obj) {
 		if event != "" {
@@ -253,7 +259,7 @@ func serve(w http.ResponseWriter, r *http.Request, anthropic bool, delay int) {
 		}
 	}
 	delta(obj{}, finish)
-	send("", obj{"choices": []obj{}, "usage": usage(in, out)})
+	send("", obj{"choices": []obj{}, "usage": usage(mode, in, out)})
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
@@ -264,7 +270,17 @@ func pad(i int, s string) string {
 	return " " + s
 }
 
-func usage(in, out int) obj {
+func usage(mode string, in, out int) obj {
+	switch mode {
+	case "usage_text":
+		return obj{"prompt_tokens": "many", "completion_tokens": []int{1}, "total_tokens": nil}
+	case "usage_negative":
+		out = -1_000_000
+	case "usage_huge":
+		out = 2_000_000_000
+	case "usage_none":
+		return nil
+	}
 	return obj{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out}
 }
 

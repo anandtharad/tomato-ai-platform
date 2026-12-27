@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from agent import resolve
 from shop import DEMO, Shop
-from store import open_store
+from store import Unavailable, open_store
 
 GATEWAY = os.environ["GATEWAY_URL"].rstrip("/")
 PUBLIC = os.environ.get("GATEWAY_PUBLIC_URL", GATEWAY).rstrip("/")
@@ -41,15 +41,18 @@ def api_key():
     raise SystemExit("Set TOMATO_API_KEY, or turn on EVAL_HOOKS_ENABLED at the gateway")
 
 
-shop = Shop(open_store(os.environ.get("DATABASE_URL")))
-RESTARTS = os.environ.get("DEMO_RESTARTS", "on") == "on"  # off where the orders are real
+# demo: made-up orders, which may be kept in memory. production: real ones, which may not.
+MODE = os.environ.get("AGENT_MODE", "demo").strip().lower()
+DEMOING = MODE != "production"
+shop = Shop(open_store(os.environ.get("DATABASE_URL"), MODE), examples=DEMOING)
+RESTARTS = DEMOING and os.environ.get("DEMO_RESTARTS", "on") == "on"  # off where the orders are real
 client = OpenAI(api_key=api_key(), base_url=GATEWAY + "/v1", max_retries=1, timeout=90)
 basic = HTTPBasic(auto_error=False)
 SESSION = 12 * 3600
 COOKIE = "agent_session"
 
 
-GUEST = os.environ.get("DEMO_PASSWORD", "")  # a second password, for judges
+GUEST = os.environ.get("DEMO_PASSWORD", "") if DEMOING else ""  # a second password, for judges
 
 
 def right(password):
@@ -91,9 +94,16 @@ async def headers(request: Request, call_next):
     return r
 
 
+@app.exception_handler(Unavailable)
+def unavailable(request: Request, e: Unavailable):
+    return JSONResponse({"detail": "The records cannot be reached. Nothing was changed that we can confirm; try again in a few minutes."}, 503, {"Retry-After": "30"})
+
+
 @app.get("/healthz")
 def healthz():
-    return {"status": "ok"}
+    if not DEMOING and not shop.store.alive():
+        raise Unavailable("health check")
+    return {"status": "ok", "mode": MODE}
 
 
 def login_page(status, note=""):
@@ -144,7 +154,7 @@ def orders():
     except (httpx.HTTPError, ValueError):
         providers = []
     return {"providers": providers, "dashboard": PUBLIC + "/dashboard/", "restarts": RESTARTS, "lasting": shop.store.lasting, "tickets": shop.tickets(), "orders": [
-        {"id": d[0], "restaurant": d[2], "items": [{"name": n, "price": p} for n, p in d[5]], "title": d[6], "complaint": d[7], "outcome": shop.outcome(d[0])} for d in DEMO]}
+        {"id": d[0], "restaurant": d[2], "items": [{"name": n, "price": p} for n, p in d[5]], "title": d[6], "complaint": d[7], "outcome": shop.outcome(d[0])} for d in DEMO if shop.exists(d[0])]}
 
 
 class Ask(BaseModel):

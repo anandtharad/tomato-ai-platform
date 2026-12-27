@@ -104,7 +104,7 @@ func (s *openAIStream) Next() (llm.Chunk, error) {
 	}
 	var v struct {
 		Choices []llm.ChunkChoice `json:"choices"`
-		Usage   *llm.Usage        `json:"usage"`
+		Usage   reported          `json:"usage"`
 		Error   json.RawMessage   `json:"error"`
 	}
 	if json.Unmarshal(data, &v) != nil {
@@ -120,7 +120,19 @@ func (s *openAIStream) Next() (llm.Chunk, error) {
 		}
 		s.fixer.fix(c)
 	}
-	return llm.Chunk{Choices: v.Choices, Usage: fixUsage(v.Usage)}, nil
+	return llm.Chunk{Choices: v.Choices, Usage: fixUsage(v.Usage.count)}, nil
+}
+
+// reported is a provider's count of tokens, if it can be read. One that cannot must not
+// spoil the answer it came with: the answer was given, and is counted by us instead.
+type reported struct{ count *llm.Usage }
+
+func (r *reported) UnmarshalJSON(b []byte) error {
+	var u llm.Usage
+	if string(b) != "null" && json.Unmarshal(b, &u) == nil {
+		r.count = &u
+	}
+	return nil
 }
 
 // fixUsage folds reasoning tokens into completion_tokens for providers whose
@@ -192,7 +204,7 @@ func readWhole(r io.Reader) (llm.Stream, error) {
 			Message      llm.AssistantMessage `json:"message"`
 			FinishReason string               `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *llm.Usage `json:"usage"`
+		Usage reported `json:"usage"`
 	}
 	b, err := io.ReadAll(io.LimitReader(r, 32<<20))
 	if err != nil {
@@ -211,6 +223,6 @@ func readWhole(r io.Reader) (llm.Stream, error) {
 		s.chunks = append(s.chunks, llm.Chunk{Choices: []llm.ChunkChoice{{Index: c.Index, Delta: d}}},
 			llm.Chunk{Choices: []llm.ChunkChoice{{Index: c.Index, FinishReason: &finish}}})
 	}
-	s.chunks = append(s.chunks, llm.Chunk{Usage: fixUsage(v.Usage)})
+	s.chunks = append(s.chunks, llm.Chunk{Usage: fixUsage(v.Usage.count)})
 	return s, nil
 }

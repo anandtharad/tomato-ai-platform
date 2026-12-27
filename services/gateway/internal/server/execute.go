@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -121,7 +122,9 @@ func (s *Server) open(ctx context.Context, m *provider.Model, r *llm.Request, re
 		chunk, err := c.next()
 		if err != nil {
 			if c.agg.Usage != nil { // it charged for work before it failed
-				c.owes = b.add(m, *c.agg.Usage)
+				if u, ok := believable(*c.agg.Usage, r.Choices()); ok {
+					c.owes = b.add(m, u, false)
+				}
 			}
 			c.close()
 			return c, asProviderError(err)
@@ -175,12 +178,19 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 			s.note(rec, m, last.Outcome, start)
 			return nil, false // a cheaper model may still fit
 		}
+		if e := b.record(ctx, m, r); e != nil {
+			done(route.Neutral)
+			slog.Error("not called, because the ledger cannot be written", "request_id", rec.RequestID, "err", e)
+			last = errNoLedger
+			s.note(rec, m, last.Outcome, start)
+			return nil, true // no other model could be paid for either
+		}
 		c, err := s.open(ctx, m, r, done, waited, hurry, b)
 		if err == nil && whole {
 			err = s.finish(c, r)
 			if err != nil {
-				u, _ := usageOf(c, r)
-				c.owes = b.add(m, u)
+				u, guessed := usageOf(c, r)
+				c.owes = b.add(m, u, guessed)
 				c.close()
 			}
 		}
@@ -190,10 +200,12 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 			return c, true
 		}
 		if ctx.Err() != nil {
+			b.end()
 			done(route.Neutral)
 			last = err
 			return nil, true
 		}
+		b.failed(err) // unless its usage was known, and is on the bill already
 		if err.Unhealthy {
 			done(route.Failure)
 		} else {
@@ -269,6 +281,9 @@ func (s *Server) execute(ctx context.Context, r *llm.Request, plan []*provider.M
 // errNotCovered: the call was not made, because the budget could not hold its cost.
 var errNotCovered = &provider.Error{Outcome: "over_budget", Status: http.StatusTooManyRequests, Message: "not enough budget left for this model"}
 
+// errNoLedger: the call was not made, because it could not be written down first.
+var errNoLedger = &provider.Error{Outcome: "no_ledger", Status: http.StatusServiceUnavailable, Message: "the spending ledger cannot be written", Refused: true}
+
 // finish reads a call to its end.
 func (s *Server) finish(c *call, r *llm.Request) *provider.Error {
 	for {
@@ -287,10 +302,28 @@ func (s *Server) note(rec *trace.Record, m *provider.Model, result string, start
 	s.attempts.WithLabelValues(m.Provider.Name, result).Inc()
 }
 
+const mostInput = 4_000_000 // tokens; no model here reads as many
+
+// believable checks a provider's count before anybody is charged for it. A negative one
+// would give money back.
+func believable(u llm.Usage, choices int) (llm.Usage, bool) {
+	read, write := u.Cached()
+	if u.PromptTokens < 0 || u.PromptTokens > mostInput || u.CompletionTokens < 0 || u.CompletionTokens > 2*mostOutput*max(1, choices) || read < 0 || write < 0 || read+write > u.PromptTokens {
+		return u, false
+	}
+	if sum := u.PromptTokens + u.CompletionTokens; u.TotalTokens < sum || u.TotalTokens > sum+mostOutput {
+		u.TotalTokens = sum
+	}
+	return u, true
+}
+
 // usageOf returns the provider's own count, or an estimate flagged as one.
 func usageOf(c *call, r *llm.Request) (u llm.Usage, estimated bool) {
 	if c.agg.Usage != nil && c.agg.Usage.PromptTokens > 0 {
-		return *c.agg.Usage, false
+		if u, ok := believable(*c.agg.Usage, r.Choices()); ok {
+			return u, false
+		}
+		slog.Error("a provider's count of tokens cannot be true, so the text was counted", "model", c.model.ID, "prompt", c.agg.Usage.PromptTokens, "completion", c.agg.Usage.CompletionTokens)
 	}
 	in, out := r.EstimateInput(), c.agg.EstimateOutput()
 	return llm.Usage{PromptTokens: in, CompletionTokens: out, TotalTokens: in + out}, true

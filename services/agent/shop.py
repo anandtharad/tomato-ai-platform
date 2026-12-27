@@ -44,10 +44,10 @@ NAMES = ["Rahul Verma", "Priya Sharma", "Imran Khan", "Sunita Devi", "Arjun Rao"
 
 
 class Shop:
-    def __init__(self, store=None, now=time.time):
+    def __init__(self, store=None, now=time.time, examples=True):
         self.now, self.store = now, store or Memory()
         with self.store.change() as run:
-            if run("SELECT count(*) AS n FROM orders").fetchone()["n"] == 0:
+            if examples and run("SELECT count(*) AS n FROM orders").fetchone()["n"] == 0:
                 self._seed(run)
 
     def _seed(self, run):

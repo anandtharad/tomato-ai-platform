@@ -78,6 +78,7 @@ function step(e) {
 }
 function finish(e) {
   $("reply").textContent = e.message; $("answer").classList.remove("idle");
+  if (!e.outcome) { $("steps").append(el("li", { class: "stop" }, el("span", {}, "Stopped"), el("div", {}, el("p", {}, e.problem)))); return; } // nothing can be said about the order
   const o = e.outcome, fact = (k, v) => el("div", {}, el("dt", {}, k), el("dd", {}, v));
   $("facts").replaceChildren(fact("Refund", o.refund_inr ? "₹" + o.refund_inr : "None"), ...(o.credit_inr ? [fact("Credit", "₹" + o.credit_inr)] : []), fact("With a person", o.ticket ? "Yes" : "No"), fact("Model calls", String(e.calls)), fact("Model cost", rupees(e.cost_inr)), fact("Model time", (e.model_ms / 1000).toFixed(1) + " s"));
   $("facts").hidden = false;

@@ -63,6 +63,15 @@ const (
 	scoreLife   = 30 * 24 * time.Hour // providers change their models
 )
 
+// Tested says how a model did on the prompt in use, if that was tested enough to count.
+func (r *Router) Tested(m *provider.Model, scores prompt.Scores) (right, cases int, ok bool) {
+	x, ok := scores[m.ID]
+	if !ok || x.Cases < enoughCases || r.now().Sub(x.At) > scoreLife {
+		return 0, 0, false
+	}
+	return x.Correct, x.Cases, true
+}
+
 // Plan lists every capable model in the order to try. A known model name is
 // pinned first; anything else is ordered purely by policy. After the first
 // choice the order alternates providers, so one provider's outage costs at most
@@ -74,11 +83,8 @@ const (
 // known to do it badly. Free backup models stay last. measured says that this happened.
 func (r *Router) Plan(req *llm.Request, policy string, scores prompt.Scores) (plan []*provider.Model, measured bool) {
 	right := func(m *provider.Model) (float64, bool) {
-		x, ok := scores[m.ID]
-		if !ok || x.Cases < enoughCases || r.now().Sub(x.At) > scoreLife {
-			return 0, false
-		}
-		return float64(x.Correct) / float64(x.Cases), true
+		n, of, ok := r.Tested(m, scores)
+		return float64(n) / float64(max(1, of)), ok
 	}
 	var list []*provider.Model
 	for _, m := range r.Catalog.Models {

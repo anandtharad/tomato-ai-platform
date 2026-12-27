@@ -17,6 +17,20 @@ Gateways share nothing but Redis and Postgres, so capacity is added by adding ga
 
 These prompts were mostly distinct. Prompts that resemble each other also use the cache's question model: with real bank questions at 50 streams, p95 was 34 ms (see the README).
 
+## With the spending ledger
+
+Since 2026-12-27 each call is written to Postgres before it is made. The same machine, with Postgres on it too, no cache:
+
+| Streams at once | Without the ledger, p95 | With it, p95 | Replies a second |
+|---|---|---|---|
+| 50 (bank questions, cache on) | 2 to 5 ms | 4 to 8 ms | 102 |
+| 400 | 3.3 ms | 10.2 ms | 807 |
+| 1,000 | 36 ms | 79 ms | 1,823 |
+
+No request failed. At 1,000 streams the processor is full, and Postgres takes its share of it. On a machine of its own it would not. Rows that arrive together share one commit, which is why this holds at all: about 1,800 rows a second are opened and closed.
+
+A row takes about 0.9 KB with its indexes. They are kept for 13 months.
+
 ## What was slow, and what changed
 
 Each came from a profile or a measurement, not a guess.

@@ -19,9 +19,17 @@ var admitSrc string
 //go:embed settle.lua
 var settleSrc string
 
+//go:embed seed.lua
+var seedSrc string
+
+//go:embed correct.lua
+var correctSrc string
+
 var (
-	admitScript  = redis.NewScript(admitSrc)
-	settleScript = redis.NewScript(settleSrc)
+	admitScript   = redis.NewScript(admitSrc)
+	settleScript  = redis.NewScript(settleSrc)
+	seedScript    = redis.NewScript(seedSrc)
+	correctScript = redis.NewScript(correctSrc)
 	// IST: a team's month ends at midnight in India, not in Greenwich.
 	IST = time.FixedZone("IST", 5*3600+1800)
 )
@@ -37,8 +45,14 @@ type Limiter struct {
 	GlobalCap int64 // micro-INR per day across all teams, -1 for none
 	Now       func() time.Time
 
+	// Books rebuilds a balance that Redis has lost. Without it, budgets are Redis's alone:
+	// NoBooks says that this is so on purpose, and that the ledger will miss what is spent.
+	Books   Books
+	NoBooks bool
+
 	start sync.Once
 	jobs  chan *job
+	warms sync.Map // Account -> *sync.Mutex: one rebuild at a time
 }
 
 type Ask struct {
@@ -63,6 +77,9 @@ type Decision struct {
 
 func (l *Limiter) Period() string { return l.Now().In(IST).Format("2006-01") }
 
+// Day is the platform's day, in India.
+func (l *Limiter) Day() string { return l.Now().In(IST).Format("2006-01-02") }
+
 // PeriodEnd is when the current budget month resets.
 func (l *Limiter) PeriodEnd() time.Time {
 	n := l.Now().In(IST)
@@ -83,7 +100,7 @@ func platformKeys(day string) []string {
 func (l *Limiter) Admit(ctx context.Context, a Ask) (Decision, error) {
 	d := Decision{Period: l.Period()}
 	if l.GlobalCap >= 0 {
-		d.Day = l.Now().In(IST).Format("2006-01-02")
+		d.Day = l.Day()
 	}
 	return l.hold(ctx, a, d)
 }
@@ -99,18 +116,24 @@ func (l *Limiter) Raise(ctx context.Context, a Ask, d Decision, from Ask) (Decis
 }
 
 func (l *Limiter) hold(ctx context.Context, a Ask, d Decision) (Decision, error) {
+	ledger := ""
+	if l.Books != nil {
+		ledger = "1"
+	} else if l.NoBooks {
+		ledger = "0"
+	}
 	type answer struct {
 		n   [5]int64
 		v   string
 		err error
 	}
-	ask := func(keys []string, rpm int, budget, tokens int64, hard bool) (r answer) {
+	once := func(keys []string, rpm int, budget, tokens int64, hard bool) (r answer) {
 		stop := 0
 		if hard {
 			stop = 1
 		}
 		raw, err := l.run(ctx, admitScript, keys, rpm, a.RequestID, a.EstMicro, a.EstTokens, budget, tokens, stop,
-			holdTTL.Milliseconds(), int(periodTTL.Seconds()))
+			holdTTL.Milliseconds(), int(periodTTL.Seconds()), ledger)
 		v, _ := raw.([]any)
 		if err != nil || len(v) != 5 {
 			r.err = errors.Join(err, errors.New("budget script gave no answer"))
@@ -122,14 +145,28 @@ func (l *Limiter) hold(ctx context.Context, a Ask, d Decision) (Decision, error)
 		r.v, _ = v[0].(string)
 		return r
 	}
+	ask := func(of Account, keys []string, rpm int, budget, tokens int64, hard bool) answer {
+		r := once(keys, rpm, budget, tokens, hard)
+		if r.v == "cold" {
+			if err := l.warm(ctx, of); err != nil {
+				return answer{err: fmt.Errorf("the balance could not be rebuilt: %w", err)}
+			}
+			if r = once(keys, rpm, budget, tokens, hard); r.v == "cold" {
+				r.err = errors.New("the balance was lost again")
+			}
+		}
+		return r
+	}
 	// Both are asked at once, so they travel to Redis together.
 	platform := make(chan answer, 1)
 	if d.Day != "" {
-		go func() { platform <- ask(platformKeys(d.Day), 0, l.GlobalCap, -1, true) }()
+		go func() {
+			platform <- ask(Account{TeamID: platformTeam, Day: d.Day}, platformKeys(d.Day), 0, l.GlobalCap, -1, true)
+		}()
 	} else {
 		platform <- answer{v: "ok"}
 	}
-	team := ask(append(l.budgetKeys(a.TeamID, d.Period), "rl:{"+a.TeamID+"}:"+a.KeyID), a.RPM, a.BudgetMicro, a.TokenBudget, a.HardStop)
+	team := ask(Account{TeamID: a.TeamID, Period: d.Period}, append(l.budgetKeys(a.TeamID, d.Period), "rl:{"+a.TeamID+"}:"+a.KeyID), a.RPM, a.BudgetMicro, a.TokenBudget, a.HardStop)
 	all := <-platform
 	d.Verdict, d.RetryAfter, d.RemainingReqs = team.v, time.Duration(team.n[1])*time.Millisecond, int(team.n[2])
 	d.SpentMicro, d.ReservedMicro = team.n[3], team.n[4]
@@ -167,16 +204,26 @@ type Usage struct {
 	SpentMicro, ReservedMicro, Tokens, Requests int64
 }
 
-// Usage also closes holds that have expired, so a quiet team's figures settle too.
-func (l *Limiter) Usage(ctx context.Context, team string) (Usage, error) {
-	keys := l.budgetKeys(team, l.Period())
+// sweep closes holds that have expired, as the next request would.
+func (l *Limiter) sweep(ctx context.Context, keys []string) {
 	if n, err := l.Redis.ZCount(ctx, keys[1], "-inf", strconv.FormatInt(time.Now().UnixMilli(), 10)).Result(); err == nil && n > 0 {
 		sweep := "usage:sweep" // held and released in one go; the script does the rest
-		if _, err := l.run(ctx, admitScript, keys, 0, sweep, 0, 0, -1, -1, 0, holdTTL.Milliseconds(), int(periodTTL.Seconds())); err == nil {
+		if _, err := l.run(ctx, admitScript, keys, 0, sweep, 0, 0, -1, -1, 0, holdTTL.Milliseconds(), int(periodTTL.Seconds()), ""); err == nil {
 			_, _ = l.run(ctx, settleScript, keys, sweep, 0, 0, int(periodTTL.Seconds()), 0)
 		}
 	}
+}
+
+// Usage also closes holds that have expired, so a quiet team's figures settle too.
+func (l *Limiter) Usage(ctx context.Context, team string) (Usage, error) {
+	keys := l.budgetKeys(team, l.Period())
+	l.sweep(ctx, keys)
 	m, err := l.Redis.HGetAll(ctx, keys[0]).Result()
+	if err == nil && l.Books != nil && m["led"] == "" { // forgotten, or never known
+		if l.warm(ctx, Account{TeamID: team, Period: l.Period()}) == nil {
+			m, err = l.Redis.HGetAll(ctx, keys[0]).Result()
+		}
+	}
 	n := func(k string) int64 { v, _ := strconv.ParseInt(m[k], 10, 64); return v }
 	return Usage{n("spent"), n("reserved"), n("tok"), n("requests")}, err
 }

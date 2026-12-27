@@ -21,8 +21,10 @@ Alerts are at the top of the dashboard's overview. With `ALERT_WEBHOOK` set, eac
 |---|---|---|
 | No gateway is reporting | gateways are down, or Redis is | open `/readyz`. If it answers with Redis down, restart Redis. If it does not answer, read the gateway's log and redeploy the last good version |
 | The model service is not answering | strict requests are refused; Hindi questions are matched word for word | it restarts itself in seconds. If it keeps stopping, look for `the model service stopped` in the log; memory is the usual cause. `MODELS_COMMAND=off` runs without it |
-| A gateway cannot reach the database | requests continue on the settings in memory; changes and new teams wait | check Postgres. Nothing needs doing on the gateway once it is back |
+| A gateway cannot reach the database | teams with a hard budget are refused with `ledger_unavailable`, because their spending could not be recorded; cached answers go on, and so do teams without one | check Postgres. Nothing needs doing on the gateway once it is back |
 | Costs are waiting to be recorded | Redis is not taking writes | check that Redis is up and not full. Gateways retry until it is. If one is stopped first, its holds are charged at the estimate after 5 minutes |
+| Budgets had lost track of spending, and were corrected | Redis was restored from an old copy, or lost some of its data | nothing: the ledger is right. If it keeps happening, find out why Redis loses data |
+| Budgets do not match the spending ledger | they differ, and could not be corrected yet, usually because the team is busy | look again in a few minutes. If it stays, compare `GET /v1/usage` with `SELECT sum(charged_micro) FROM ledger WHERE team_id = … AND period = …`; the ledger counts |
 | A model is resting | it failed 5 times in a row, or half of 20 | normal during a provider outage; others answer. If all rest, check keys and quotas at the providers |
 | Requests are failing | see "Failed tries" on the overview | usually quotas: add a key for another provider. Undo the last prompt or model change if it began then |
 | We are adding more than 50 ms | too little processor | add a gateway, or lower `TEAM_MAX_INFLIGHT` if one team is the cause |
@@ -46,6 +48,18 @@ CI tests the same single container that Railway runs. To go back, redeploy the e
 
 After a deploy, check that `/readyz` shows `"degraded":[]`, send one request, and look at the overview.
 
+## Calls nobody can account for
+
+`GET /dashboard/api/ledger` lists calls that are `unresolved`: the provider broke or went silent, or a gateway died during the call. After an outage there may be many; teams are not charged for those. Each shows what was charged and the most it can have cost. Compare them with the provider's own usage page. To clear one up:
+
+```sql
+UPDATE ledger SET state = 'settled', charged_micro = 1234, closed_at = now(), why = 'on the provider''s bill' WHERE id = 'req_…:1';
+```
+
+The database allows this once for each row. Redis follows within two minutes.
+
+**To go back to budgets in Redis alone**, set `LEDGER=off` and restart. Nothing is deleted. When it is switched on again, what was spent meanwhile is brought in.
+
 ## Backups
 
 Not automatic. Before anything risky, and on whatever schedule you can bear to lose:
@@ -58,6 +72,6 @@ DATABASE_URL=postgres://<empty database> BACKUP_PASSPHRASE=... scripts/restore.s
 CI restores a backup into an empty database on every change and sends a request with an old key. Keep `KEY_PEPPER` apart from the backup: without it no team's key works, and with it a stolen backup is worth more.
 
 - **Lost if the database is lost:** everything since the last backup.
-- **Redis is not backed up.** It holds this month's spending, the cache and unsaved records. If it is lost, teams start the month again at zero. Correct a budget by hand from the spend report if that matters.
+- **Redis is not backed up, and need not be.** It holds a copy of this month's spending, the cache and unsaved records. If it is lost, each team's spending is read back from the ledger with its next request.
 
 Whole records are kept for 14 days, and the text of prompts and replies for 3. To forget a team, delete its row from `teams` (keys, prompts it owns and members go with it), and its rows from `traces`.

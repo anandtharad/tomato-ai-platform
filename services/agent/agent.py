@@ -6,6 +6,7 @@ import uuid
 import openai
 
 from shop import TOOLS, Tools
+from store import Unavailable
 
 MAX_TURNS = 8
 PROMPT = "refund_agent"
@@ -19,8 +20,21 @@ def fallback_message(done):
     return "We are sorry about this order. A member of our team will look into it and get back to you."
 
 
+UNKNOWN = "We cannot reach our records right now, so we cannot say yet how your order stands. Please ask again in a few minutes."
+
+
 def resolve(client, shop, order_id, complaint, fail_providers=()):
     """Yields events for the page and ends with one 'done' event."""
+    try:
+        yield from work(client, shop, order_id, complaint, fail_providers)
+    except Unavailable as e:
+        # Whatever the model has said so far, nothing is confirmed. Asking again is safe:
+        # an order is refunded once, however often it is asked for.
+        print(f"records unreachable ({e}); order {order_id} was left unanswered", flush=True)
+        yield {"type": "done", "run": "", "message": UNKNOWN, "outcome": None, "problem": "The records cannot be reached.", "calls": 0, "cost_inr": 0, "model_ms": 0}
+
+
+def work(client, shop, order_id, complaint, fail_providers=()):
     shop.freshen(order_id)
     tools, run = Tools(shop, order_id, complaint), "refund-" + uuid.uuid4().hex[:12]
     history, calls, text = [], [], ""

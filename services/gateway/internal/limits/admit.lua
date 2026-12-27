@@ -4,7 +4,10 @@
 --       4 rate log (zset), only when there is a rate
 -- ARGV: 1 rpm (0 none)  2 request id  3 est micro-INR  4 est tokens  5 budget micro-INR (-1 none)
 --       6 token budget (-1 none)  7 hard stop  8 hold ttl ms  9 period ttl s
+--       10 '1' if the balance must come from the ledger, '0' if there is none, '' to leave it
 --
+-- A balance that came from the ledger says so ('led'). One without that mark is unknown:
+-- Redis may have lost it. Nothing is admitted against it until it has been rebuilt.
 -- Asking again for a request that is already held changes the hold and counts
 -- nothing twice. That makes a lost reply harmless, and lets a request raise its
 -- hold before it does something dearer than planned.
@@ -12,6 +15,11 @@ local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 local rpm, id = tonumber(ARGV[1]), ARGV[2]
 local est, est_tok = tonumber(ARGV[3]), tonumber(ARGV[4])
+if ARGV[10] ~= '' then
+  local led = redis.call('HEXISTS', KEYS[1], 'led')
+  if ARGV[10] == '1' and led == 0 then return {'cold', 0, 0, 0, 0} end
+  if ARGV[10] == '0' and led == 1 then redis.call('HDEL', KEYS[1], 'led') end
+end
 
 local held, held_tok = 0, 0
 local mine = redis.call('HGET', KEYS[3], id)

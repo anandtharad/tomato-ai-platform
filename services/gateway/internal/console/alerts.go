@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"tomato/gateway/internal/limits"
 )
 
 // The service levels this platform holds itself to. Each is checked twice a minute
@@ -99,6 +97,7 @@ func (c *Console) trouble(ctx context.Context) ([]Alert, error) {
 	for m := range resting {
 		add("warn", "resting:"+m, "%s is resting after repeated failures. Other models are answering.", m)
 	}
+	c.booksAlerts(add)
 	q := c.queue(ctx)
 	if n, _ := q["waiting"].(int64); n > queueLimit {
 		add("bad", "queue", "%d records are waiting to be stored. The oldest are lost if the queue fills up.", n)
@@ -126,7 +125,7 @@ func (c *Console) trouble(ctx context.Context) ([]Alert, error) {
 	if err != nil {
 		return out, err
 	}
-	lim := &limits.Limiter{Redis: c.Redis, Now: time.Now}
+	lim := c.accounts()
 	for _, t := range teams[:min(len(teams), 200)] {
 		id, _ := t["id"].(string)
 		slug, _ := t["slug"].(string)

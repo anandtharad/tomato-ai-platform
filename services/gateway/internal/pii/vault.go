@@ -37,7 +37,7 @@ func (v *Vault) token(kind, value string) string {
 	norm, _ := normalise(value)
 	id := kind + ":" + strings.ToLower(string(norm))
 	if kind == "PHONE" || kind == "AADHAAR" || kind == "CARD" {
-		d := onlyDigits(norm)
+		d := digitsIn(norm) // said or written, it is the same number
 		if kind == "PHONE" {
 			d = phone(string(norm), d)
 		}

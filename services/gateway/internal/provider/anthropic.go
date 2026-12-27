@@ -284,7 +284,7 @@ func (s *anthropicStream) Next() (llm.Chunk, error) {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
 			Message struct {
-				Usage anthropicUsage `json:"usage"`
+				Usage json.RawMessage `json:"usage"`
 			} `json:"message"`
 			ContentBlock struct {
 				Type  string          `json:"type"`
@@ -306,7 +306,7 @@ func (s *anthropicStream) Next() (llm.Chunk, error) {
 		}
 		switch ev.Type {
 		case "message_start":
-			s.usage = ev.Message.Usage
+			_ = json.Unmarshal(ev.Message.Usage, &s.usage) // if it cannot be read, we count for ourselves
 			return one(llm.Delta{Role: "assistant"}), nil
 		case "content_block_start":
 			if ev.ContentBlock.Type == "tool_use" {

@@ -20,6 +20,7 @@ import (
 	"tomato/gateway/internal/cache"
 	"tomato/gateway/internal/console"
 	"tomato/gateway/internal/cpu"
+	"tomato/gateway/internal/ledger"
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/pii"
 	"tomato/gateway/internal/provider"
@@ -110,6 +111,17 @@ func run() error {
 	if v := number("GLOBAL_DAILY_CAP_INR", 500); v >= 0 {
 		globalCap = int64(v * 1e6)
 	}
+	// The account of what is spent is kept in Postgres. LEDGER=off goes back to budgets that
+	// rest on Redis alone, and are forgotten if it is.
+	limiter := &limits.Limiter{Redis: rdb, GlobalCap: globalCap, Now: time.Now}
+	var book *ledger.Book
+	if env("LEDGER", "on") == "off" {
+		limiter.NoBooks = true
+		slog.Warn("the spending ledger is off: budgets start again at zero if Redis is lost")
+	} else {
+		book = ledger.New(st.Pool())
+		limiter.Books = book
+	}
 	recorder := trace.NewRecorder(rdb, 8192)
 	go recorder.Run()
 	s := server.New(&server.Server{
@@ -119,7 +131,7 @@ func run() error {
 			TTFTTimeout: ms("TTFT_TIMEOUT_MS", 8000), IdleTimeout: ms("IDLE_TIMEOUT_MS", 20000), TotalTimeout: ms("TOTAL_TIMEOUT_MS", 120000),
 			ShadowMicro: int64(number("SHADOW_BUDGET_INR", 100) * 1e6),
 		},
-		Store: st, Limits: &limits.Limiter{Redis: rdb, GlobalCap: globalCap, Now: time.Now},
+		Store: st, Limits: limiter, Book: book,
 		Router: route.New(catalog, time.Now), Client: provider.NewClient(), Recorder: recorder,
 	})
 

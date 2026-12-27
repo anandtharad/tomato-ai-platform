@@ -1,6 +1,6 @@
 #!/bin/sh
-# Save the platform's database: teams, keys (hashed), prompts, evals, people, records and
-# the refund agent's history. Budgets are in Redis; see docs/RUNBOOK.md.
+# Save the platform's database: teams, keys (hashed), prompts, evals, people, records, the
+# spending ledger and the refund agent's history. See docs/RUNBOOK.md.
 #
 #   DATABASE_URL=postgres://... scripts/backup.sh [file]
 #

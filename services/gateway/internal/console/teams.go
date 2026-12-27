@@ -10,12 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"tomato/gateway/internal/limits"
+	"tomato/gateway/internal/ledger"
 	"tomato/gateway/internal/route"
 	"tomato/gateway/internal/store"
 )
@@ -106,7 +105,7 @@ func (c *Console) listTeams(ctx context.Context, r *http.Request) (any, error) {
 }
 
 func (c *Console) addSpend(ctx context.Context, t map[string]any) {
-	lim := &limits.Limiter{Redis: c.Redis, Now: time.Now}
+	lim := c.accounts()
 	if u, err := lim.Usage(ctx, t["id"].(string)); err == nil {
 		t["month_spend"], t["month_tokens"], t["resets_at"] = float64(u.SpentMicro)/1e6, u.Tokens, lim.PeriodEnd()
 	}
@@ -126,6 +125,9 @@ func (c *Console) getTeam(ctx context.Context, r *http.Request) (any, error) {
 	}
 	t := rows[0]
 	c.addSpend(ctx, t)
+	if k, err := ledger.KnownFor(ctx, c.Pool, id, c.accounts().Period()); err == nil {
+		t["known"] = map[string]any{"reported": float64(k.Reported) / 1e6, "estimated": float64(k.Estimated) / 1e6, "unresolved": float64(k.Unresolved) / 1e6, "at_most": float64(k.AtMost) / 1e6, "calls": k.Calls}
+	}
 	if t["keys"], err = c.rows(ctx, `SELECT key_id, rpm, created_at, disabled_at, (SELECT max(ts) FROM traces WHERE key_id = k.key_id AND team_id = $1) AS last_used
 		FROM api_keys k WHERE team_id::text = $1 ORDER BY disabled_at IS NOT NULL, created_at DESC`, id); err != nil {
 		return nil, err

@@ -49,6 +49,26 @@ def sample(name, *fields):
 
 
 pairs = {"paws": sample("paws", "sentence1", "sentence2", "label"), "quora": sample("quora", "question1", "question2", "label")}
+
+# The rules were tuned on part of Quora's pairs. These are others: groups of questions
+# that are linked by any pair fall on one side as a whole, so nothing here was seen.
+group = {}
+
+
+def root(x):
+    group.setdefault(x, x)
+    while group[x] != x:
+        group[x] = group[group[x]]
+        x = group[x]
+    return x
+
+
+key = lambda text: text.strip().lower()
+for row in rows["quora"]:
+    group[root(key(row["question1"]))] = root(key(row["question2"]))
+seen = {root(key(a)) for a, _, _ in pairs["quora"]}
+aside = lambda text: int(hashlib.sha256(root(key(text)).encode()).hexdigest(), 16) % 100 < 40
+pairs["quora_sealed"] = [[r["question1"], r["question2"], r["label"]] for r in rows["quora"] if aside(r["question1"]) and root(key(r["question1"])) not in seen]
 for p in pairs.values():
     for row in p:
         row[2] = bool(row[2])

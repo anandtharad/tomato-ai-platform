@@ -32,7 +32,7 @@ func TestRealData(t *testing.T) {
 	}
 	thresholds := []float64{0.5, 0.6, 0.7, 0.8, 0.9, 0.95}
 	judge := func(a, b string) float64 {
-		if len(a) > maxChars || len(b) > maxChars || Differ(a, b) != "" {
+		if len(a) > maxChars || len(b) > maxChars || Personal(a) != "" || Personal(b) != "" || Differ(a, b) != "" {
 			return 0
 		}
 		p, err := m.Same(a, b, 0)
@@ -69,7 +69,7 @@ func TestRealData(t *testing.T) {
 				}
 				p := judge(a, b)
 				for i, th := range thresholds {
-					if p >= th {
+					if p >= needed(a, b, th) {
 						count(&good[i], &bad[i])
 					}
 				}
@@ -89,7 +89,7 @@ func TestRealData(t *testing.T) {
 			intents := map[string]string{}
 			past := &scope{}
 			var hits, wrong [6]int
-			vecHits, vecWrong := 0, 0
+			vecHits, vecWrong, personal := 0, 0, 0
 			for n, x := range list {
 				text, intent, id := x[0].(string), fmt.Sprint(x[1]), fmt.Sprint(n)
 				v := m.Embed(text)
@@ -98,9 +98,15 @@ func TestRealData(t *testing.T) {
 						vecWrong++
 					}
 				}
+				if Personal(text) != "" { // neither looked up nor kept
+					personal++
+					intents[id] = intent
+					past.add(question{id, text, 1, time.Now()}, v) // for the comparison above only: no question has this mark
+					continue
+				}
 				var done [6]bool
 				judged := 0
-				for _, f := range past.find(v, fingerprint(text), time.Hour, 8) {
+				for _, f := range past.find(v, fingerprint(text), time.Hour, looked) {
 					if Differ(text, f.text) != "" {
 						continue
 					}
@@ -109,7 +115,7 @@ func TestRealData(t *testing.T) {
 					}
 					p := judge(text, f.text)
 					for i, th := range thresholds {
-						if p >= th && !done[i] {
+						if p >= needed(text, f.text, th) && !done[i] {
 							done[i] = true
 							if hits[i]++; intents[f.id] != intent {
 								wrong[i]++
@@ -123,7 +129,7 @@ func TestRealData(t *testing.T) {
 				intents[id] = intent
 				past.add(question{id, text, fingerprint(text), time.Now()}, v)
 			}
-			t.Logf("%d questions, each compared with the %d before it", len(list), scopeSize)
+			t.Logf("%d questions, %d of them about the caller's own affairs, each compared with the %d before it", len(list), personal, scopeSize)
 			t.Logf("vectors alone at 0.9: %d reused, %d for another intent", vecHits, vecWrong)
 			for i, th := range thresholds {
 				t.Logf("cache at %.2f: %d reused, %d for another intent", th, hits[i], wrong[i])

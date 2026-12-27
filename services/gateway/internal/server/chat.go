@@ -179,6 +179,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if plan, trial = s.assign(key.Team, &req, plan, rec); rec.Experiment != "" {
 		w.Header().Set("X-Tomato-Experiment", rec.Experiment+":"+rec.Arm)
 	}
+	rec.Why.Models = s.options(plan, scores)
 	chaos := map[string]bool{}
 	if h := r.Header.Get("X-Tomato-Chaos"); s.Chaos && h != "" {
 		chaos = parseChaos(h)
@@ -192,9 +193,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	bill := s.covering(r.Context(), held, dec)
 	var tokens int
-	if dec != nil {
-		defer func() { s.settle(key.Team.ID, *dec, id, bill.owed, tokens) }()
-	}
+	defer func() {
+		if bill.end(); bill.calls == 0 {
+			bill.free(tokens)
+		}
+		if dec != nil {
+			s.settle(key.Team.ID, *dec, id, bill.owed, max(tokens, bill.used)) // calls that came to nothing were paid for too
+		}
+	}()
 
 	scope := policy + trial
 	if rec.Strict { // an answer kept without the strict check must not be given out with it
@@ -293,7 +299,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		if est {
 			s.guessed.Inc()
 		}
-		paid(rec, bill.add(c.model, u))
+		paid(rec, bill.add(c.model, u, est))
 		u = addUsage(prior, u)
 		tokens = u.TotalTokens
 		rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated, rec.CostMicroINR = u.PromptTokens, u.CompletionTokens, est, bill.owed
@@ -330,6 +336,21 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		"choices": sent, "usage": u, "x_tomato": s.extra(rec)})
 }
 
+const optionsKept = 5 // models noted with each request; the rest were hardly going to be asked
+
+// options notes what was known of the models when their order was decided.
+func (s *Server) options(plan []*provider.Model, scores prompt.Scores) []trace.Choice {
+	out := make([]trace.Choice, 0, optionsKept)
+	for _, m := range plan[:min(len(plan), optionsKept)] {
+		c := trace.Choice{Model: m.ID, State: s.Router.Breaker(m).State().String(), Price: int64(m.BlendedPrice() * s.FXInrPerUSD * 1e6), TTFT: int(s.Router.TTFT(m))}
+		if right, cases, ok := s.Router.Tested(m, scores); ok {
+			c.Right, c.Cases = right, cases
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // lookup consults the cache. The function it returns stores the answer a model
 // goes on to give, if that answer is fit to be reused.
 func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Team, policy string, req *llm.Request, rec *trace.Record) (remember func(*call, []llm.Choice), hit *cache.Hit, question string) {
@@ -343,6 +364,7 @@ func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Tea
 		why = "chaos"
 	}
 	if why != "" {
+		rec.Why.CacheSkip = why
 		s.cached.WithLabelValues("skip: " + why).Inc()
 		w.Header().Set("X-Tomato-Cache-Skip", why)
 		w.Header().Set("X-Tomato-Cache", "skip")
@@ -351,9 +373,13 @@ func (s *Server) lookup(ctx context.Context, w http.ResponseWriter, t *store.Tea
 	ttl := cache.Life(req, time.Duration(t.CacheTTLSeconds)*time.Second)
 	busy := len(s.slots) > quietInflight
 	q := s.Cache.NewQuery(t.ID, policy, req, busy)
-	if hit := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, busy); hit != nil {
+	hit, no := s.Cache.Find(ctx, q, t.CacheThreshold, ttl, busy)
+	if hit != nil {
 		s.cached.WithLabelValues(hit.Kind).Inc()
 		return skip, hit, ""
+	}
+	if no != nil {
+		rec.Why.Closest, rec.Why.Refused, rec.Why.Sure = no.Question, no.Why, no.Score
 	}
 	rec.Cache = "miss"
 	s.cached.WithLabelValues("miss").Inc()
@@ -582,6 +608,8 @@ func finalError(o outcome) apiErr {
 		return apiErr{o.err.Status, "invalid_request_error", "provider_rejected_request", o.err.Message, "", 0}
 	case o.err.Outcome == "bad_json":
 		return apiErr{422, "invalid_response_error", "schema_validation_failed", "The model's reply did not match the JSON schema.", "response_format", 0}
+	case o.err == errNoLedger:
+		return apiErr{503, "server_error", "ledger_unavailable", "Spending cannot be recorded right now, so the request was not sent. Answers from the cache still work.", "", 2 * time.Second}
 	case o.err == errNotCovered:
 		return apiErr{429, "budget_exceeded", "budget_exceeded", "What is left of the budget does not cover the models that could still answer.", "", 0}
 	case o.err.Status == 429:

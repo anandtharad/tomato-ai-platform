@@ -1,9 +1,12 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -210,5 +213,54 @@ func TestAProvidersOwnBadJSONIsNotTheCallersFault(t *testing.T) {
 	}
 	if e := statusError(400, []byte(`{"error":{"message":"messages is required"}}`), nil); e.Status != 400 || e.Transient {
 		t.Errorf("%+v", e)
+	}
+}
+
+// Only a call that cannot have been billed may be written off.
+func TestWhichFailuresMayBeOnTheBill(t *testing.T) {
+	for status, refused := range map[int]bool{400: true, 401: true, 402: true, 403: true, 404: true, 413: true, 422: true, 429: true,
+		408: false, 499: false, 500: false, 502: false, 503: false, 504: false, 529: false} {
+		if e := statusError(status, []byte(`{"error":{"message":"x"}}`), http.Header{}); e.Refused != refused {
+			t.Errorf("%d: refused is %v", status, e.Refused)
+		}
+	}
+	if statusError(400, []byte(`{"error":{"message":"x","code":"json_validate_failed"}}`), http.Header{}).Refused {
+		t.Error("a model that wrote broken JSON has done work")
+	}
+	for _, text := range []string{"rate_limit", "overloaded", "something else"} {
+		if e := streamError([]byte(text)); e.Refused {
+			t.Errorf("%q inside a stream that had begun is not a refusal", text)
+		}
+	}
+	if !netError(&net.OpError{Op: "dial", Err: errors.New("refused")}).Refused {
+		t.Error("a provider that was never reached cannot bill")
+	}
+	if netError(&net.OpError{Op: "read", Err: errors.New("reset")}).Refused || netError(context.DeadlineExceeded).Refused {
+		t.Error("one that went silent can")
+	}
+}
+
+func TestAnUnreadableCountDoesNotSpoilTheAnswer(t *testing.T) {
+	s, err := readWhole(strings.NewReader(`{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":"many","completion_tokens":[1]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := ""
+	for {
+		c, err := s.Next()
+		if err != nil {
+			break
+		}
+		if c.Usage != nil {
+			t.Errorf("believed %+v", c.Usage)
+		}
+		for _, x := range c.Choices {
+			if x.Delta.Content != nil {
+				text += *x.Delta.Content
+			}
+		}
+	}
+	if text != "hi" {
+		t.Errorf("%q", text)
 	}
 }

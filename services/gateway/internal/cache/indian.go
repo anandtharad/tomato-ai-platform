@@ -33,25 +33,29 @@ func NewRemote(url string) *Remote {
 const (
 	remoteLimit = 2 * time.Second // for storing; a caller never waits this long
 
-	// Closeness that counts as 90% sure, from held-out pairs of MASSIVE (Hindi):
-	// 26% of rephrasings reused, 1% of lookalikes. The rules know only Hindi, so
-	// other languages must be closer still.
-	hindiBar = 0.88
+	// Closeness that counts as 90% sure. Where it lies matters little: no closeness tells
+	// "the light in the kitchen" from "the light in the hall", and the rules in differ.go
+	// do. knownBar is for languages with a list of unimportant words, and was measured
+	// with it; the others must be closer.
+	knownBar = 0.84
 	otherBar = 0.92
 )
+
+// known are the scripts of the languages in unimportant.json.
+var known = []*unicode.RangeTable{unicode.Devanagari, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Bengali, unicode.Arabic}
 
 var scripts = []*unicode.RangeTable{unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Arabic}
 
 // bar is how close two questions must be for a team's wanted certainty, and
 // whether the model knows the language at all.
 func bar(text string, sure float64) (float64, bool) {
-	base := hindiBar
+	base := knownBar
 	for _, r := range text {
 		if r > 0x24F && unicode.IsLetter(r) {
 			if !unicode.In(r, scripts...) {
 				return 0, false
 			}
-			if !unicode.Is(unicode.Devanagari, r) {
+			if !unicode.In(r, known...) {
 				base = otherBar
 			}
 		}

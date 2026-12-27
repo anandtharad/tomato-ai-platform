@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"regexp"
 	"sort"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -68,6 +67,8 @@ var (
 	uuidHead  = regexp.MustCompile(`(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}$`)
 	grouped   = regexp.MustCompile(`^\d{4}[ \-]\d{4}[ \-]\d{4}[ \-]\d{4}$`)
 	cardWord  = regexp.MustCompile(`(?i)\b(?:credit|debit|card|visa|mastercard|rupay|amex)\b[^\d]{0,24}$`)
+	money     = regexp.MustCompile(`(?i)(?:₹|\brs\.?|\binr|\brupees|\bbudget|\bsalary|\bprice|\bcost|\bbetween|\bfrom|\brange)[^\d\n]{0,12}$`)
+	panWord   = regexp.MustCompile(`(?i)(?:\bpan\b|पैन)[^\d]{0,24}$`)
 	phoneWord = regexp.MustCompile(`(?i)(?:mob|mobile|ph|phone|tel|call|contact|whatsapp|no|num|number)$`)
 )
 
@@ -92,6 +93,15 @@ func alone(t []byte, s, e int) bool {
 
 func word(t []byte, s, e int) bool {
 	return !digit(t, s-1) && !letter(t, s-1) && !digit(t, e) && !letter(t, e)
+}
+
+func capitals(s []byte) bool {
+	for _, c := range s {
+		if c < 'A' || c > 'Z' {
+			return false
+		}
+	}
+	return true
 }
 
 func onlyDigits(s []byte) string {
@@ -122,6 +132,25 @@ func bareNumber(t []byte, s, e int) bool {
 	return alone(t, s, e) && !reference.Match(before(t, s, 48)) && !bytes.HasSuffix(bytes.TrimRight(before(t, s, 6), " "), []byte("₹"))
 }
 
+// gap is what people put between the groups of a number.
+const gap = `(?: ?[.\-/] ?| {1,3})`
+
+// amounts are two round numbers, or two with money mentioned: "65000 - 75000".
+func amounts(t []byte, s, e int) bool {
+	a, b := t[s:min(s+5, e)], t[max(s, e-5):e]
+	return e-s > 10 && (bytes.HasSuffix(a, []byte("00")) && bytes.HasSuffix(b, []byte("00")) || money.Match(before(t, s, 24)))
+}
+
+// years are what three groups of four digits may also be: "2023 2024 2025".
+func years(d string) bool {
+	for i := 0; i+4 <= len(d); i += 4 {
+		if d[i:i+2] != "19" && d[i:i+2] != "20" {
+			return false
+		}
+	}
+	return true
+}
+
 // rules run in order; text claimed by one is hidden from the rest. Aadhaar and
 // PAN deliberately have no checksum test: a mistyped number is still private,
 // and a false alarm costs less than a leak.
@@ -129,24 +158,32 @@ var rules = []rule{
 	{kind: "SECRET", re: regexp.MustCompile(`(?i)(?:otp|cvv2?|mpin|one[ \-]?time (?:password|code)|(?:upi|atm|card) pin|ओटीपी)(?:[^\d\n]{0,20}\D)?(\d{3,8})`), part: true, ok: func(t []byte, s, e int) bool {
 		return !digit(t, s-1) && !digit(t, e) && !letter(t, e)
 	}},
-	{kind: "EMAIL", re: regexp.MustCompile(`[A-Za-z0-9._%+\-]+@(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}`), ok: func([]byte, int, int) bool { return true }},
-	{kind: "UPI", re: regexp.MustCompile(`(?i)[a-z0-9._\-]{2,}@(?:ok(?:axis|sbi|hdfcbank|icici)|ybl|ibl|axl|paytm|pt(?:yes|axis|hdfc|sbi)|upi|apl|yapl|fbl|sbi|hdfcbank|icici|axisbank|kotak|barodampay|jupiteraxis|freecharge|airtel|postbank)\b`), ok: func([]byte, int, int) bool { return true }},
+	{kind: "EMAIL", re: regexp.MustCompile(`[\p{L}\p{M}\p{N}._%+\-]+@(?:[\p{L}\p{M}\p{N}\-]+\.)+[\p{L}\p{M}]{2,}`), ok: func([]byte, int, int) bool { return true }},
+	{kind: "UPI", re: regexp.MustCompile(`(?i)[a-z0-9._\-]{2,}@(?:[a-z]*(?:axis|axisb|icici|hdfc|hdfcbank|sbi|bank)|ybl|ibl|axl|paytm|yes[a-z]+|upi|apl|yapl|rapl|fbl|kotak|barodampay|freecharge|airtel|ikwik|amazonpay|pingpay|pnb|boi|cnrb|mahb|uboi|idbi|uco|iob|cboi|kvb|sib|indus|federal|rbl|dbs|hsbc|jio)\b`), ok: func(t []byte, _, e int) bool {
+		return !(e < len(t) && t[e] == '.' && letter(t, e+1)) // that is a web address
+	}},
 	{kind: "GSTIN", re: regexp.MustCompile(`(?i)\d{2}[a-z]{5}\d{4}[a-z][a-z\d]z[a-z\d]`), ok: word},
-	{kind: "PAN", re: regexp.MustCompile(`(?i)[a-z]{5}[ \-]?\d{4}[ \-]?[a-z]`), ok: word},
+	{kind: "PAN", re: regexp.MustCompile(`(?i)(?:[a-z][ .\-/]?){5}(?:\d[ .\-/]?){4}[a-z]`), ok: func(t []byte, s, e int) bool {
+		// Written with gaps, it must be in capitals or be called a PAN: "order 1234 a" is not one.
+		return word(t, s, e) && (e-s == 10 || panWord.Match(before(t, s, 40)) || capitals(t[s:s+5]) && capitals(t[e-1:e]) && !reference.Match(t[:s+5]))
+	}},
 	{kind: "CARD", re: regexp.MustCompile(`\d{4}[ \-]?\d{4}[ \-]?\d{4}[ \-]?\d{4}|3[47]\d{2}[ \-]?\d{6}[ \-]?\d{5}|[3-6]\d{12,18}`), ok: func(t []byte, s, e int) bool {
 		// A mistyped card is still private. The check digit only settles cases that
 		// neither the usual grouping nor a word nearby makes clear.
 		return alone(t, s, e) && (luhn(onlyDigits(t[s:e])) || grouped.Match(t[s:e]) || cardWord.Match(before(t, s, 40)))
 	}},
-	{kind: "PHONE", re: regexp.MustCompile(`\+\d{1,3}(?:[ .\-]?\(?\d{2,5}\)?){2,5}`), ok: func(t []byte, s, e int) bool {
+	{kind: "PHONE", re: regexp.MustCompile(`\+\d{1,3}(?:` + gap + `?\(?\d{2,5}\)?){2,5}`), ok: func(t []byte, s, e int) bool {
 		n := len(onlyDigits(t[s:e]))
 		return n >= 8 && n <= 15 && !digit(t, e)
 	}},
-	{kind: "AADHAAR", re: regexp.MustCompile(`\d{4}([ \-.])\d{4}[ \-.]\d{4}`), ok: func(t []byte, s, e int) bool {
-		sixteen := e+5 <= len(t) && (t[e] == ' ' || t[e] == '-') && len(onlyDigits(t[e+1:e+5])) == 4 && !digit(t, e+5)
-		return alone(t, s, e) && !sixteen
+	{kind: "AADHAAR", re: regexp.MustCompile(`\d{4}` + gap + `\d{4}` + gap + `\d{4}`), ok: func(t []byte, s, e int) bool {
+		rest := bytes.TrimLeft(t[e:min(e+7, len(t))], " .-/")
+		sixteen := len(rest) < len(t[e:min(e+7, len(t))]) && len(rest) >= 4 && len(onlyDigits(rest[:4])) == 4 && !digit(rest, 4)
+		return alone(t, s, e) && !sixteen && !years(onlyDigits(t[s:e]))
 	}},
-	{kind: "PHONE", re: regexp.MustCompile(`(?:91[ .\-]*|0)?(?:\(?[6-9]\d{4}\)?[ .\-]?\d{5}|[6-9]\d{2}[ .\-]\d{3}[ .\-]\d{4}|[6-9]\d{3}[ .\-]\d{3}[ .\-]\d{3}|[6-9]\d{3}[ .\-]\d{6}|[6-9]\d(?:[ .\-]\d{2}){4})`), ok: bareNumber},
+	{kind: "PHONE", re: regexp.MustCompile(`(?:91[ .\-]*|0)?(?:\(?[6-9]\d{4}\)?` + gap + `?\d{5}|[6-9]\d{2}[ .\-]\d{3}[ .\-]\d{4}|[6-9]\d{3}[ .\-]\d{3}[ .\-]\d{3}|[6-9]\d{3}[ .\-]\d{6}|[6-9]\d(?:[ .\-]\d{2}){4})`), ok: func(t []byte, s, e int) bool {
+		return bareNumber(t, s, e) && !amounts(t, s, e)
+	}},
 	{kind: "PHONE", re: regexp.MustCompile(`0\d{2,4}[ \-]\d{6,8}`), ok: bareNumber},
 	{kind: "AADHAAR", re: regexp.MustCompile(`\d{12}`), ok: func(t []byte, s, e int) bool {
 		return alone(t, s, e) && (aadhaar.Match(before(t, s, 80)) || bareNumber(t, s, e))
@@ -155,14 +192,11 @@ var rules = []rule{
 
 // Find returns the personal data in s, in order and without overlaps.
 func Find(s string) []Span {
-	if !strings.ContainsAny(s, "@＠") && !enoughDigits(s) {
-		return nil
-	}
 	t, pos := normalise(s)
 	var out []Span
-	hasAt := bytes.IndexByte(t, '@') >= 0
+	hasAt, written := bytes.IndexByte(t, '@') >= 0, enoughDigits(s)
 	for _, r := range rules {
-		if !hasAt && (r.kind == "EMAIL" || r.kind == "UPI") {
+		if address := r.kind == "EMAIL" || r.kind == "UPI"; address && !hasAt || !address && !written {
 			continue
 		}
 		for from := 0; from < len(t); {
@@ -184,6 +218,12 @@ func Find(s string) []Span {
 			from = b
 		}
 	}
+	aloud := func(kind string, start, end int) {
+		out = append(out, Span{kind, pos[start], pos[end]})
+		clear(t[start:end])
+	}
+	emailsAloud(t, aloud)
+	readAloud(t, aloud)
 	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
 	return out
 }

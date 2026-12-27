@@ -227,9 +227,28 @@ def test_scores_decide_which_model_a_prompt_gets(ai, slug):
     rows = scored(slug, 1, ["gemini-3.1-flash-lite", "openai/gpt-oss-20b"])
     assert (rows["gemini-3.1-flash-lite"]["correct"], rows["openai/gpt-oss-20b"]["correct"]) == (20, 0) and rows["gemini-3.1-flash-lite"]["cost"] > 0
     time.sleep(1)
+    # Advice comes from the same tests. It is shown, and changes nothing.
+    advice = api("GET", f"prompts/{slug}")["advice"]
+    tests = advice["tests"]
+    best = next(o for o in tests["opinions"] if o["model"] == "gemini-3.1-flash-lite")
+    assert tests["use"] == tests["best"] == "gemini-3.1-flash-lite" and best["low"] < best["share"] == best["high"] == 1 and best["near"] > 0.99 and tests["cases"] == 20
+    assert all((o["better"], o["worse"], o["near"]) == (0, 20, 0) for o in tests["opinions"] if o is not best)
+    assert sum(u["requests"] for u in advice["used"]) == 1 and advice["callers"] == []  # the first one above; the tests' own calls are nobody's requests
     for policy in ("cheapest", "fastest", "best"):
         r = ai.chat.completions.with_raw_response.create(model="auto", messages=[], extra_body={"tomato": {"prompt": {"slug": slug}, "policy": policy}})
         assert r.headers["x-tomato-model"] == "gemini-3.1-flash-lite" and r.headers["x-tomato-ranked-by"] == "evals" and r.headers["x-tomato-policy"] == policy
+    # A caller who hates the answers is heard, and does not change what the tests say.
+    for _ in range(3):
+        r = ai.chat.completions.with_raw_response.create(model="auto", messages=[], extra_body={"tomato": {"prompt": {"slug": slug}, "conversation_id": "angry"}})
+        ai.post("/feedback", body={"request_id": r.headers["x-request-id"], "score": 0}, cast_to=object)
+    for _ in range(30):
+        after = api("GET", f"prompts/{slug}")["advice"]
+        if after["callers"] and sum(u["requests"] for u in after["used"]) == 7:
+            break
+        time.sleep(0.3)
+    heard = after["callers"][0]
+    assert (heard["model"], heard["callers"], heard["score"]) == ("gemini-3.1-flash-lite", 1, 0) and after["tests"] == tests
+    assert after["then"]["cost"] == pytest.approx(after["now"]["cost"], rel=0.5) and after["now"]["requests"] == 7
     # Without the prompt, nothing has changed.
     r = ai.chat.completions.with_raw_response.create(model="auto", messages=[{"role": "user", "content": "Who are you?"}])
     assert r.headers["x-tomato-model"] == plain.headers["x-tomato-model"] and "x-tomato-ranked-by" not in r.headers
@@ -242,6 +261,8 @@ def test_a_new_version_is_tested_by_itself(slug):
     api("PUT", f"prompts/{slug}/tests", {"dataset": slug})
     second = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "ECHO right"}], "variables": {}})
     run = finish(second["run"])
+    alone = api("GET", f"prompts/{slug}")["advice"]["tests"]  # version 1 is live, and was never right
+    assert alone["cases"] == 20 and all(o["share"] == 0 for o in alone["opinions"])
     assert run["automatic"] and run["versions"] == [1, 2] and len(run["models"]) == 2 and run["gates"]["2"] == ""
     api("POST", f"prompts/{slug}/labels/production", {"version": 2, "run_id": second["run"]})
     third = api("POST", f"prompts/{slug}/versions", {"messages": [{"role": "user", "content": "ECHO right!"}], "variables": {}})

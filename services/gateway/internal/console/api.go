@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/trace"
 )
 
@@ -30,6 +29,7 @@ func (c *Console) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /dashboard/", http.StripPrefix("/dashboard/", http.FileServerFS(files)))
 	mux.HandleFunc("GET /dashboard/api/overview", c.overview)
+	mux.HandleFunc("GET /dashboard/api/ledger", c.ledger)
 	mux.HandleFunc("GET /dashboard/api/traces", c.traces)
 	mux.HandleFunc("GET /dashboard/api/traces/{id}", c.trace)
 	mux.HandleFunc("POST /dashboard/mcp", c.mcp)
@@ -107,7 +107,7 @@ func (c *Console) overview(w http.ResponseWriter, r *http.Request) {
 			teams[i]["team_id"], teams[i]["budget_micro"] = k["team_id"], k["budget_micro"]
 		}
 	}
-	lim := &limits.Limiter{Redis: c.Redis, Now: time.Now}
+	lim := c.accounts()
 	for _, t := range teams {
 		// The budget itself lives in Redis; traces are only a record of it.
 		if id, ok := t["team_id"].(string); ok {
@@ -210,7 +210,7 @@ func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Console) oneTrace(ctx context.Context, id string) (map[string]any, error) {
-	rows, err := c.rows(ctx, `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output, settings,
+	rows, err := c.rows(ctx, `SELECT `+summary+`, cached_tokens, usage_estimated, attempts, breaker_skipped, config_version, key_id, input, output, settings, why,
 		extract(epoch FROM stored_at - ts)::float8 AS stored_after FROM traces WHERE request_id = $1 AND ($2 = '' OR team_id = $2)`, id, who(ctx).TeamID)
 	if err != nil {
 		return nil, err
@@ -218,5 +218,7 @@ func (c *Console) oneTrace(ctx context.Context, id string) (map[string]any, erro
 	if len(rows) == 0 {
 		return nil, pgx.ErrNoRows
 	}
-	return rows[0], nil
+	rows[0]["ledger"], err = c.rows(ctx, `SELECT provider, model, kind, state, (held_micro / 1e6)::float8 AS most, (charged_micro / 1e6)::float8 AS charged, tokens, why
+		FROM ledger WHERE request_id = $1 ORDER BY opened_at, id`, id)
+	return rows[0], err
 }

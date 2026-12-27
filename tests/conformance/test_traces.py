@@ -79,3 +79,24 @@ def test_overview_adds_up():
     assert t["spend"] == pytest.approx(total) and t["month_spend"] == pytest.approx(total)
     assert row["totals"][0]["requests"] == sum(s["requests"] for s in row["series"])
     assert row["health"] and row["queue"]["waiting"] is not None
+
+
+def test_each_decision_can_be_followed():
+    ai = client(new_team(cache=True, rpm=1000))
+
+    def ask(text):
+        r = ai.chat.completions.with_raw_response.create(model="auto", messages=[{"role": "user", "content": text}])
+        time.sleep(0.4)
+        rid = r.headers["x-request-id"]
+        return r.headers, wait_for("api/traces/" + rid, lambda t: t.get("request_id") == rid)
+
+    h, t = ask("Is oat milk healthy?")
+    first = t["why"]["models"][0]
+    assert first["model"] == h["x-tomato-model"] and first["price_micro"] > 0 and first["state"] in ("closed", "half_open")
+    assert [m["price_micro"] for m in t["why"]["models"]][0] == min(m["price_micro"] for m in t["why"]["models"])  # the policy is "cheapest"
+    assert [(e["state"], e["kind"]) for e in t["ledger"]] == [("settled", "call")] and t["ledger"][0]["charged"] == pytest.approx(t["cost"])
+    if json.loads(http("GET", "/readyz")[2]).get("cache") == "semantic":
+        _, t = ask("Is almond milk healthy?")
+        assert (t["why"]["closest"], t["why"]["refused"]) == ("Is oat milk healthy?", "one word replaced")
+    _, t = ask("Where is my order?")
+    assert t["why"]["cache_skip"] == "personal" and t["cache"] == ""

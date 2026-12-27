@@ -34,6 +34,7 @@ const (
 	DefaultThreshold = 0.9
 
 	minCosine  = 0.7 // below this two questions are not worth judging
+	looked     = 24  // close questions the rules look at; many may differ only in a name
 	maxJudged  = 2
 	maxChars   = 300 // longer questions are matched word for word only
 	maxAnswer  = 32 << 10
@@ -104,7 +105,7 @@ func Skip(r *llm.Request) string {
 	case r.Messages[len(r.Messages)-1].Role != "user":
 		return "no question"
 	}
-	return ""
+	return Personal(r.Messages[len(r.Messages)-1].Text())
 }
 
 // timely finds questions whose answer changes by itself.
@@ -174,8 +175,15 @@ func (q Query) space() string {
 	return q.scope
 }
 
-// Find returns a stored answer no older than ttl, or nil.
-func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.Duration, busy bool) *Hit {
+// Refusal is the closest earlier question that was not good enough, and why.
+type Refusal struct {
+	Question string
+	Why      string
+	Score    float64 // how sure the model was, if it was asked
+}
+
+// Find returns a stored answer no older than ttl, or what came closest, or neither.
+func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.Duration, busy bool) (*Hit, *Refusal) {
 	rctx, cancel := context.WithTimeout(ctx, redisLimit)
 	defer cancel()
 	var exact *redis.StringCmd
@@ -199,13 +207,13 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 		if last := c.warned.Load(); time.Now().Unix()-last > 10 && c.warned.CompareAndSwap(last, time.Now().Unix()) {
 			slog.Warn("cache did not answer in time; treated as misses", "err", err)
 		}
-		return nil
+		return nil, nil
 	}
 	if a := decode(exact.Val(), ttl); a != nil {
-		return &Hit{*a, "exact", 1}
+		return &Hit{*a, "exact", 1}, nil
 	}
 	if s == nil {
-		return nil
+		return nil, nil
 	}
 	limit := quietLimit
 	if busy {
@@ -215,46 +223,89 @@ func (c *Cache) Find(ctx context.Context, q Query, threshold float64, ttl time.D
 		return c.findIndian(ctx, q, s, threshold, ttl, limit)
 	}
 	var alike []question
+	var no *Refusal
 	mine := words(q.text)
-	for _, f := range s.find(q.vector, q.marks, ttl, 8) {
-		if f.id != q.id && !slices.ContainsFunc(alike, func(a question) bool { return a.id == f.id }) && differ(mine, words(f.text)) == "" {
-			if alike = append(alike, f.question); len(alike) == maxJudged {
-				break
+	for _, f := range s.find(q.vector, q.marks, ttl, looked) {
+		if f.id == q.id || slices.ContainsFunc(alike, func(a question) bool { return a.id == f.id }) {
+			continue
+		}
+		why := differNames(q.text, f.text)
+		if why == "" {
+			why = differ(mine, words(f.text))
+		}
+		if why != "" {
+			if no == nil {
+				no = &Refusal{Question: f.text, Why: why}
 			}
+			continue
+		}
+		if alike = append(alike, f.question); len(alike) == maxJudged {
+			break
 		}
 	}
 	if len(alike) == 0 {
-		return nil
+		return nil, no
 	}
-	verdict := make(chan *Hit, 1)
-	go func() { verdict <- c.judge(ctx, q, alike, ttl, threshold, time.Now().Add(limit), busy) }()
+	type verdict struct {
+		hit *Hit
+		no  *Refusal
+	}
+	said := make(chan verdict, 1)
+	go func() {
+		h, no := c.judge(ctx, q, alike, ttl, threshold, time.Now().Add(limit), busy)
+		said <- verdict{h, no}
+	}()
 	select {
-	case h := <-verdict:
-		return h
+	case v := <-said:
+		return v.hit, v.no
 	case <-time.After(limit):
-		return nil
+		return nil, &Refusal{Question: alike[0].text, Why: TooBusy}
 	}
 }
 
-func (c *Cache) findIndian(ctx context.Context, q Query, s *scope, threshold float64, ttl, limit time.Duration) *Hit {
+// Why a candidate that passed the rules was still not used.
+const (
+	NotSure = "not sure enough"
+	TooBusy = "no time to compare"
+)
+
+func (c *Cache) findIndian(ctx context.Context, q Query, s *scope, threshold float64, ttl, limit time.Duration) (*Hit, *Refusal) {
 	v := q.coming.wait(limit)
 	if v == nil {
-		return nil
+		return nil, nil
 	}
-	near, _ := bar(q.text, threshold)
-	mine := words(q.text)
-	for _, f := range s.find(v, q.marks, ttl, 8) {
-		if f.close < near {
-			return nil // the closest come first
+	var no *Refusal
+	refuse := func(f near, why string) {
+		if no == nil {
+			no = &Refusal{f.text, why, math.Round(certainty(q.text, f.close)*1000) / 1000}
 		}
-		if f.id == q.id || differIndian(mine, words(f.text)) != "" {
+	}
+	mine := words(q.text)
+	for _, f := range s.find(v, q.marks, ttl, looked) {
+		if f.id == q.id {
+			continue
+		}
+		enough, _ := bar(q.text, needed(q.text, f.text, threshold))
+		if least, _ := bar(q.text, threshold); f.close < least {
+			refuse(f, NotSure)
+			break // the closest come first
+		}
+		why := differNames(q.text, f.text)
+		if why == "" {
+			why = differIndian(mine, words(f.text))
+		}
+		if why == "" && f.close < enough {
+			why = NotSure
+		}
+		if why != "" {
+			refuse(f, why)
 			continue
 		}
 		if a := c.answer(ctx, q, f.question, ttl); a != nil {
-			return &Hit{*a, "similar", math.Round(certainty(q.text, f.close)*1000) / 1000}
+			return &Hit{*a, "similar", math.Round(certainty(q.text, f.close)*1000) / 1000}, nil
 		}
 	}
-	return nil
+	return nil, no
 }
 
 func (c *Cache) answer(ctx context.Context, q Query, f question, ttl time.Duration) *Answer {
@@ -264,28 +315,33 @@ func (c *Cache) answer(ctx context.Context, q Query, f question, ttl time.Durati
 	return decode(raw, ttl)
 }
 
-func (c *Cache) judge(ctx context.Context, q Query, alike []question, ttl time.Duration, threshold float64, deadline time.Time, busy bool) *Hit {
+func (c *Cache) judge(ctx context.Context, q Query, alike []question, ttl time.Duration, threshold float64, deadline time.Time, busy bool) (*Hit, *Refusal) {
+	var no *Refusal
 	for _, f := range alike {
 		if time.Now().After(deadline) {
-			return nil
+			return nil, &Refusal{Question: f.text, Why: TooBusy}
 		}
 		done, ok := c.models().start(busy)
 		if !ok {
-			return nil
+			return nil, &Refusal{Question: f.text, Why: TooBusy}
 		}
-		p, err := c.Models.Same(q.text, f.text, threshold)
+		sure := needed(q.text, f.text, threshold)
+		p, err := c.Models.Same(q.text, f.text, sure)
 		done()
 		if errors.Is(err, errBusy) {
-			return nil
+			return nil, &Refusal{Question: f.text, Why: TooBusy}
 		}
-		if err != nil || p < threshold {
+		if err != nil || p < sure {
+			if no == nil && err == nil {
+				no = &Refusal{f.text, NotSure, math.Round(p*1000) / 1000}
+			}
 			continue
 		}
 		if a := c.answer(ctx, q, f, ttl); a != nil {
-			return &Hit{*a, "similar", math.Round(p*1000) / 1000}
+			return &Hit{*a, "similar", math.Round(p*1000) / 1000}, nil
 		}
 	}
-	return nil
+	return nil, no
 }
 
 // due reports whether to ask Redis for questions other gateways have added, and

@@ -39,7 +39,7 @@ func (s *Server) checked(ctx context.Context, r *llm.Request, plan []*provider.M
 	c.report(route.Success)
 	c.close()
 	used, est := usageOf(c, r)
-	paid(rec, b.add(c.model, used))
+	paid(rec, b.add(c.model, used, est))
 	rec.UsageEstimated = est
 	rec.Provider, rec.Model = c.model.Provider.Name, c.model.ID
 	if len(choices) > 1 {
@@ -73,8 +73,8 @@ func (s *Server) checked(ctx context.Context, r *llm.Request, plan []*provider.M
 	}
 	second.call.report(route.Success)
 	second.call.close()
-	again, _ := usageOf(second.call, &fix)
-	paid(rec, b.add(second.call.model, again))
+	again, guessed := usageOf(second.call, &fix)
+	paid(rec, b.add(second.call.model, again, guessed))
 	return outcome{}, nil, addUsage(used, again), problem
 }
 

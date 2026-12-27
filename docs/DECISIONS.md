@@ -20,15 +20,36 @@ What was chosen, over what, and what would be different otherwise. Numbers are m
 |---|---|---|---|
 | **Hold the likely cost before the call, settle after** | many requests at once cannot overspend together | counting afterwards | in a test, 50 requests got in against a cap that fits 2 |
 | **Refuse when Redis is away** | a budget that opens when it cannot be checked is not a budget | letting requests through | better uptime, and unlimited spending during an outage |
+| **A ledger in Postgres, written before each call** | budgets in Redis alone started again at zero when it was wiped | writing the charge afterwards; copying it from Redis | a call could be billed and nobody would know, if the gateway or Redis died in between |
+| **Stop when the ledger cannot be written** | a hard limit nobody can prove is not one | going on with Redis alone, as before | better uptime, and spending that may be lost with Redis |
 | **Settling can be repeated safely** | networks lose replies | trying once | a lost reply charged a request twice; a failed one was never recorded |
 | **Whole numbers, in millionths of a rupee** | no rounding drift | decimals | totals that do not add up |
+
+## Routing advice
+
+| Chosen | Why | Instead of | What the other choice would have meant |
+|---|---|---|---|
+| **Advice on the page, not a new router** | in a replay of 36,497 prompts it was right more often (78% against 72%) and cost three times as much | switching it on | a bill that triples without anybody deciding so |
+| **Models are compared on the same test cases** | they fail on the same hard ones | comparing their totals | advice that was wrong in 20% of cases after 20 tests, against 4.5% |
+| **Callers' scores stay out of it** | who sends one is not chance | adding them to the test results | one angry caller, or one easy task, deciding for all |
+| **It may say "not enough to go on"** | 20 cases often are not | always naming a model | confidence that nothing supports |
+
+## Experiments
+
+| Chosen | Why | Instead of | What the other choice would have meant |
+|---|---|---|---|
+| **A range that holds at every look** | people check a test every day and stop at good news | the chance that B is better, from a normal test | a winner between two equal models in more than half of our simulated tests |
+| **The difference that matters is set at the start** | chosen afterwards, it would prove anything | asking when the results are read | tests that always find what was hoped for |
+| **Callers count, not scores** | one angry caller can send 30 scores | every score alike | one person deciding for everybody |
 
 ## The cache
 
 | Chosen | Why | Instead of | What the other choice would have meant |
 |---|---|---|---|
-| **Similarity finds candidates; rules and a second model decide** | "turn on" and "turn off" look alike to similarity | similarity alone, the usual design | on 3,000 Quora pairs: 334 reused and 144 wrong, against 263 and 9 |
+| **Similarity finds candidates; rules and a second model decide** | "turn on" and "turn off" look alike to similarity | similarity alone, the usual design | on 13,784 Quora pairs kept aside: 1,589 reused and 764 wrong, against 1,281 and 68 |
+| **Some questions are never looked up** | "where is my order" has another answer for everyone who asks | leaving it to the models | the same words are a perfect match, so nothing after that point would have stopped it |
 | **Would rather miss** | a wrong answer costs more than a repeat | a lower bar | more savings, more wrong answers. We reuse about 1 rewording in 4 |
+| **In Indian languages, no detail may be missing on either side** | closeness cannot tell the kitchen light from the hall light | a closeness limit for each language | no limit was safe: about one Hindi reuse in four was wrong before. We reuse a third as much |
 | **EmbeddingNandi for Indian languages** | made for them, open, small enough | the English model, or training one | the English model was wrong 1,992 times out of 2,741 on Hindi; training would need data and upkeep |
 | **Models inside our server** | no extra call, and nothing leaves | a paid embedding API | another provider to depend on, and each question sent outside |
 

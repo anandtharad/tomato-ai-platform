@@ -49,11 +49,18 @@ until_ok 60 '[ -n "$(models)" ] && ask "$STRICT" | grep PERSON_1' || die "the mo
 
 say "the database vanishes without a word, as when its host is replaced: the gateway notices, and hears of changes again"
 docker network disconnect $N $N-p; sleep 12
-ask "$HI" | grep -q '"content"' || die "a request failed without the database"
+ask "$HI" | grep -q 'ledger_unavailable' || die "money was spent that nobody wrote down"
 docker network connect --ip 10.77.0.60 $N $N-p # somewhere else: nobody answers on the old connections
 until_ok 60 "curl -sf $U/readyz | grep '\"degraded\":\[\]'" || die "still cut off a minute later: $(curl -s $U/readyz)"
 docker exec $N-p psql -U tomato -qc "UPDATE teams SET policy = 'best'" >/dev/null
 until_ok 45 "ask '$HI' >/dev/null; curl -s -D - -o /dev/null $U/v1/chat/completions -H 'Authorization: Bearer $KEY' -d '$HI' | grep -i 'x-tomato-policy: best'" || die "a change did not arrive"
+
+say "Redis is wiped: the team's spending is still known"
+had=$(usage | grep -oE '"spent_inr":[0-9.]+'); [ "$had" != '"spent_inr":0' ] || die "nothing was spent yet"
+docker exec $N-r redis-cli flushall >/dev/null; ask "$HI" >/dev/null
+until_ok 10 "usage | grep '\"reserved_inr\":0,'" || die "a hold was left behind"
+now=$(usage | grep -oE '"spent_inr":[0-9.]+')
+awk "BEGIN{exit !(${now#*:} > ${had#*:})}" || die "spending was forgotten: $had, then $now"
 
 say "Redis goes away while a reply streams: its cost is recorded once it is back"
 before=$(usage | grep -oE '"requests":[0-9]+')

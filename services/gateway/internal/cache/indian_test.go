@@ -21,7 +21,7 @@ func TestWhichModelComparesIt(t *testing.T) {
 }
 
 func TestCertaintyScale(t *testing.T) {
-	for _, text := range []string{"नमस्ते", "வணக்கம்"} {
+	for _, text := range []string{"नमस्ते", "வணக்கம்", "નમસ્તે"} {
 		for _, sure := range []float64{0.5, 0.8, 0.9, 0.95, 1} {
 			b, _ := bar(text, sure)
 			if got := certainty(text, b); math.Abs(got-sure) > 1e-9 {
@@ -30,8 +30,8 @@ func TestCertaintyScale(t *testing.T) {
 		}
 	}
 	h, _ := bar("नमस्ते", 0.9)
-	o, _ := bar("வணக்கம்", 0.9)
-	if h != hindiBar || o != otherBar {
+	o, _ := bar("નમસ્તે", 0.9) // nobody has listed which words of Gujarati are unimportant
+	if h != knownBar || o != otherBar {
 		t.Errorf("%v %v", h, o)
 	}
 }
@@ -68,7 +68,9 @@ func TestHindiQuestions(t *testing.T) {
 		}
 	}
 	t.Logf("reused %d of %d rephrasings, and %d of %d lookalikes", hits, same, wrong, len(in.Pairs)-same)
-	if hits*5 < same || wrong > 5 {
+	// Fewer rephrasings than before the rule about details (28), and fewer mistakes (1 in
+	// these, and about one in four among many similar requests; see TestLanguages).
+	if hits < 11 || wrong > 0 {
 		t.Error("worse than when this was measured")
 	}
 }

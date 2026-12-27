@@ -9,9 +9,9 @@ import (
 	"reflect"
 
 	"github.com/jackc/pgx/v5/pgconn"
-)
 
-const minScores = 20 // per arm, before quality is compared
+	"tomato/gateway/internal/stats"
+)
 
 func (c *Console) experimentRoutes(handle func(string, func(context.Context, *http.Request) (any, error))) {
 	handle("GET /dashboard/api/experiments", func(ctx context.Context, _ *http.Request) (any, error) {
@@ -34,9 +34,13 @@ func (c *Console) startExperiment(ctx context.Context, r *http.Request) (any, er
 		Team    string `json:"team"` // empty for every team
 		Model   string `json:"model"`
 		Percent int    `json:"percent"`
+		Matters int    `json:"matters"` // points of quality; 5 if left out
 	}
 	if err := body(r, &in); err != nil {
 		return nil, err
+	}
+	if in.Matters == 0 {
+		in.Matters = 5
 	}
 	served := false
 	for _, g := range c.health(ctx) {
@@ -51,6 +55,8 @@ func (c *Console) startExperiment(ctx context.Context, r *http.Request) (any, er
 		return nil, problem("Choose shadow or ab.")
 	case in.Percent < 1 || in.Percent > 100:
 		return nil, problem("The share of requests must be between 1% and 100%.")
+	case in.Matters < 1 || in.Matters > 50:
+		return nil, problem("The smallest difference that matters must be between 1 and 50 points.")
 	case !served:
 		return nil, problem("No gateway serves that model.")
 	}
@@ -69,7 +75,7 @@ func (c *Console) startExperiment(ctx context.Context, r *http.Request) (any, er
 	if busy {
 		return nil, problem("One of that kind is already running there. Stop it first, or its results would be mixed up with this one's.")
 	}
-	_, err := c.Pool.Exec(ctx, "INSERT INTO experiments (name, kind, team_id, model, percent) VALUES ($1,$2,$3::uuid,$4,$5)", in.Name, in.Kind, team, in.Model, in.Percent)
+	_, err := c.Pool.Exec(ctx, "INSERT INTO experiments (name, kind, team_id, model, percent, matters) VALUES ($1,$2,$3::uuid,$4,$5,$6::int / 100.0)", in.Name, in.Kind, team, in.Model, in.Percent, in.Matters)
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.ConstraintName == "experiments_running" { // someone was a moment quicker
 		return nil, problem("One of that kind is already running there. Stop it first, or its results would be mixed up with this one's.")
@@ -77,7 +83,11 @@ func (c *Console) startExperiment(ctx context.Context, r *http.Request) (any, er
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return nil, problem("That name has been used. Pick another, so old results stay separate.")
 	}
-	return map[string]string{"name": in.Name}, err
+	out := map[string]any{"name": in.Name}
+	if in.Kind == "ab" && in.Percent < 100 { // if about four callers in five are content
+		out["callers_needed"] = stats.Needed(0.8, float64(in.Percent)/100, float64(in.Matters)/100)
+	}
+	return out, err
 }
 
 // Answers from the cache say nothing about a model, so they are left out of time
@@ -88,10 +98,10 @@ const armStats = `count(*)::int AS requests, count(*) FILTER (WHERE t.provider =
 	percentile_cont(0.95) WITHIN GROUP (ORDER BY t.latency_ms) FILTER (WHERE t.status = 200 AND t.provider <> 'cache') AS p95,
 	percentile_cont(0.5) WITHIN GROUP (ORDER BY t.ttft_ms) FILTER (WHERE t.status = 200 AND t.provider <> 'cache') AS ttft,
 	(avg(t.cost_micro) FILTER (WHERE t.provider <> 'cache') / 1e3)::float8 AS cost_per_1000,
-	count(f.score)::int AS scores, avg(f.score)::float8 AS score, coalesce(var_samp(f.score), 0)::float8 AS score_var`
+	count(f.score)::int AS scores, avg(f.score)::float8 AS score`
 
 func (c *Console) getExperiment(ctx context.Context, r *http.Request) (any, error) {
-	rows, err := c.rows(ctx, `SELECT e.name, e.kind, t.slug AS team, e.model, e.percent, e.started_at, e.stopped_at FROM experiments e LEFT JOIN teams t ON t.id = e.team_id WHERE e.name = $1`, r.PathValue("name"))
+	rows, err := c.rows(ctx, `SELECT e.name, e.kind, t.slug AS team, e.model, e.percent, e.matters, e.started_at, e.stopped_at FROM experiments e LEFT JOIN teams t ON t.id = e.team_id WHERE e.name = $1`, r.PathValue("name"))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +117,9 @@ func (c *Console) getExperiment(ctx context.Context, r *http.Request) (any, erro
 		}
 		e["arms"] = arms
 		if len(arms) == 2 {
-			e["quality"] = compareScores(arms[0], arms[1])
+			if e["quality"], err = c.quality(ctx, e["name"], e["percent"], e["matters"]); err != nil {
+				return nil, err
+			}
 		}
 		return e, nil
 	}
@@ -152,23 +164,48 @@ func sameAnswer(a, b string) bool {
 	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// compareScores says how likely arm b's true average score is the higher one.
-func compareScores(a, b map[string]any) map[string]any {
-	n := func(m map[string]any, k string) float64 {
-		switch v := m[k].(type) {
-		case int32:
-			return float64(v)
-		case float64:
-			return v
+// quality compares what callers said about the two arms. The answer may be read at any
+// time and as often as anyone likes; see package stats.
+func (c *Console) quality(ctx context.Context, name, share, matters any) (any, error) {
+	const who = "coalesce(nullif(t.caller, ''), nullif(t.conversation_id, ''), t.request_id)"
+	var part, least float64
+	switch p := share.(type) {
+	case int32:
+		part = float64(p) / 100
+	}
+	switch m := matters.(type) {
+	case float32:
+		least = math.Round(float64(m)*1000) / 1000
+	}
+	var callers [2]int
+	if err := c.Pool.QueryRow(ctx, "SELECT count(DISTINCT "+who+") FILTER (WHERE arm = 'a')::int, count(DISTINCT "+who+") FILTER (WHERE arm = 'b')::int FROM traces t WHERE experiment = $1", name).Scan(&callers[0], &callers[1]); err != nil {
+		return nil, err
+	}
+	rows, err := c.Pool.Query(ctx, `SELECT arm, count(*)::float8, sum(n)::float8, sum(s)::float8, sum(s * s)::float8, sum(s * n)::float8, sum(n * n)::float8 FROM (
+			SELECT t.arm, `+who+` AS who, count(*)::float8 AS n, sum(f.score)::float8 AS s FROM traces t JOIN feedback f ON f.request_id = t.request_id AND f.team_id = t.team_id
+			WHERE t.experiment = $1 AND t.arm IN ('a','b') GROUP BY 1, 2) x GROUP BY arm`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	arms := map[string]stats.Arm{}
+	for rows.Next() {
+		var arm string
+		var a stats.Arm
+		if err := rows.Scan(&arm, &a.Callers, &a.N, &a.S, &a.SS, &a.SN, &a.NN); err != nil {
+			return nil, err
 		}
-		return 0
+		arms[arm] = a
 	}
-	na, nb := n(a, "scores"), n(b, "scores")
-	if na < minScores || nb < minScores {
-		return map[string]any{"needed": minScores}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	diff := n(b, "score") - n(a, "score")
-	// A floor on the variance keeps a run of identical scores from looking certain.
-	se := math.Sqrt(max(n(a, "score_var"), 0.01)/na + max(n(b, "score_var"), 0.01)/nb)
-	return map[string]any{"diff": diff, "p_better": 0.5 * math.Erfc(-diff/se/math.Sqrt2)}
+	if stats.SplitBroken(callers[0], callers[1], part) {
+		return map[string]any{"verdict": stats.Uneven, "callers": callers}, nil
+	}
+	r := stats.Compare(arms["a"], arms["b"], part, least)
+	if r.Verdict == stats.TooFew {
+		return map[string]any{"needed": stats.Few}, nil
+	}
+	return r, nil
 }

@@ -8,7 +8,7 @@ from conftest import client, http, new_team, only, providers
 
 # Every test asks inside its own made-up setting, so no two tests share answers.
 Q = "How do I cancel my order?"
-SAID, MEANT = "Why is my order late?", "What is the reason my order is delayed?"
+SAID, MEANT = "How do I cancel my order?", "How can I cancel my order?"
 
 
 def ask(ai, text=Q, system=None, **kw):
@@ -61,7 +61,22 @@ def test_other_words_reuse_the_answer(ai):
 def test_lookalikes_are_not_confused(ai, a, b):
     ask(ai, a)
     settle()
-    assert ask(ai, b)[0] == "miss" and ask(ai, a)[0] == "hit-exact"
+    assert ask(ai, b)[0] in ("miss", "skip") and ask(ai, a)[0] in ("hit-exact", "skip")
+
+
+@pytest.mark.parametrize("text", ["Where is my order?", "Has my refund been processed?", "What is today's account balance?", "Can you tell me where my order is?", "Where is order OD-77341?", "मेरा रिफंड कब आएगा?", "mera order kahan hai"])
+def test_personal_questions_are_never_reused(ai, text):
+    """The next person to ask the same words is owed another answer."""
+    for _ in range(2):
+        assert ask(ai, text)[0] == "skip"
+        settle()
+
+
+@pytest.mark.parametrize("text", ["What is your refund policy?", "What is your cancellation policy?", "How do I cancel an order?", "रिफंड में कितने दिन लगते हैं?", "order cancel kaise kare"])
+def test_general_questions_are(ai, text):
+    assert ask(ai, text)[0] == "miss"
+    settle()
+    assert ask(ai, text)[0] == "hit-exact"
 
 
 def test_teams_never_share(ai):
@@ -186,7 +201,7 @@ indian = pytest.mark.skipif(not INDIAN, reason="no model service")
 
 
 @indian
-@pytest.mark.parametrize("a,b", [("मेरा रिफंड कब आएगा?", "मेरा रिफंड कब तक आएगा?"), ("कृपया मुझे आज की खबरें सुनाओ", "मुझे आज की खबर बताओ"), ("mera refund kab aayega?", "mera refund kab tak aayega?")])
+@pytest.mark.parametrize("a,b", [("ऑर्डर कैसे कैंसल करें?", "ऑर्डर कैसे कैंसल करते हैं?"), ("कृपया मुझे आज की खबरें सुनाओ", "मुझे आज की खबर बताओ"), ("order cancel kaise kare?", "order cancel kaise karna hai?")])
 def test_hindi_in_other_words(ai, a, b):
     assert ask(ai, a)[0] == "miss"
     time.sleep(0.6)
@@ -200,4 +215,4 @@ def test_hindi_in_other_words(ai, a, b):
 def test_hindi_lookalikes_are_not_confused(ai, a, b):
     ask(ai, a)
     time.sleep(0.6)
-    assert ask(ai, b)[0] == "miss"
+    assert ask(ai, b)[0] in ("miss", "skip")

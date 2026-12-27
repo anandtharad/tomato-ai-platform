@@ -15,17 +15,18 @@ flowchart LR
   GW --> P3[OpenRouter]
   GW -. records .-> R
   R -. stream .-> C[Console, Go<br/>dashboard, evals,<br/>alerts, MCP]
-  C <--> DB[(Postgres<br/>teams, prompts,<br/>records, scores)]
+  C <--> DB[(Postgres<br/>teams, prompts,<br/>ledger,<br/>records, scores)]
+  GW -- a row before each call --> DB
   DB -. changes, under a second .-> GW
   C -- evals --> GW
   People[People and assistants] --> C
 ```
 
-Solid lines carry requests. Dotted ones happen in the background: if the console or Postgres stops, requests are still answered.
+Solid lines carry requests. Dotted ones happen in the background: if the console stops, requests are still answered. If Postgres stops, teams with a hard budget get only cached answers, because their spending could not be written down.
 
 | Service | Runs as | Why it is separate |
 |---|---|---|
-| Gateway | Go; add copies for more load | it is on every request, so it keeps teams, keys and prompts in memory and never waits for the database |
+| Gateway | Go; add copies for more load | it is on every request, so it keeps teams, keys and prompts in memory, and waits for the database only to write down a call before making it |
 | Console | Go | records, dashboard, evals and alerts must not slow a request |
 | Model service | Python | the privacy and Hindi models; each request that needs one waits a bounded time |
 | Refund agent | Python, FastAPI | an ordinary customer of the gateway, with no provider key |
@@ -38,9 +39,9 @@ On Railway the gateway, console and model service share one container, to fit a 
 2. Replace personal data. Check blocked topics.
 3. Hold the likely cost against the team's month and the platform's day, in Redis.
 4. Look for an earlier answer to the same question.
-5. Order the models by the team's policy, and by eval scores if the prompt has been tested. Call the first; on failure, the next.
+5. Order the models by the team's policy, and by eval scores if the prompt has been tested. Write the first call in the ledger and make it; on failure, the same with the next.
 6. Check JSON, with one correction. Stream the reply.
-7. **The hot path ends with the last byte sent.** Then: settle the real cost, keep the answer, queue the record, send any shadow copy.
+7. **The hot path ends with the last byte sent.** Then: close the row and settle the real cost, keep the answer, queue the record, send any shadow copy.
 
 ## Data model
 
@@ -66,6 +67,7 @@ erDiagram
 
 - **A prompt version never changes.** `production` is a label that points at one, so going live or back is one row.
 - **Records** (`traces`) are kept for 14 days, their text for 3. `rollups` holds running totals, so the dashboard does not count records.
+- **Money spent** is in `ledger`: one row for each provider call, written before it is made and closed once. The database itself refuses to change or delete it. Budgets in Redis are a copy that can be rebuilt. See [the design](docs/design/ledger.md).
 - **History** is only added to: `prompt_moves`, `prompt_handovers`, `team_changes`.
 - **Money** is in millionths of a rupee, as whole numbers.
 
@@ -79,6 +81,7 @@ Redis holds what must be fast or shared between gateways: `bud:{team}:month` (sp
 | Settings in memory, pushed on change | reading them for each request | a change takes up to a second |
 | Refuse when Redis is away | letting requests through | availability, so that a budget is a budget |
 | Hold cost before the call | counting afterwards | a little budget is tied up while requests run |
+| Write each call in Postgres before making it | Redis alone | 1 ms for a typical request, and spending stops when Postgres does |
 | Fall back only before the first word | switching mid-answer | a stream that breaks halfway ends in a clear error |
 | Rules and a second model decide on reuse | similarity alone | most rewordings are missed; far fewer wrong answers |
 | Records in Postgres | ClickHouse | enough for thousands a second, not for years of history |

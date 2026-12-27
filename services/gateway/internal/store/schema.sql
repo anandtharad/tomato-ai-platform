@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS experiments (
   started_at timestamptz NOT NULL DEFAULT now(),
   stopped_at timestamptz
 );
+-- The smallest difference in quality worth knowing about. It is chosen when the test
+-- starts, because choosing it after seeing the results would prove anything.
+ALTER TABLE experiments ADD COLUMN IF NOT EXISTS matters real NOT NULL DEFAULT 0.05 CHECK (matters BETWEEN 0.01 AND 0.5);
 -- One of a kind at a time for a team, or for all teams. Should two be running from
 -- before this rule, the newer one stays.
 UPDATE experiments e SET stopped_at = now() WHERE stopped_at IS NULL AND EXISTS (SELECT 1 FROM experiments n
@@ -151,3 +154,53 @@ CREATE OR REPLACE TRIGGER prompt_versions_bump AFTER INSERT ON prompt_versions
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
 CREATE OR REPLACE TRIGGER prompt_labels_bump AFTER INSERT OR UPDATE OR DELETE ON prompt_labels
   FOR EACH STATEMENT EXECUTE FUNCTION bump_config();
+
+-- The account of what was spent: one row for each call to a provider, written before the
+-- call is made. Budgets in Redis are a fast copy of it. See docs/design/ledger.md.
+CREATE TABLE IF NOT EXISTS ledger (
+  id            text PRIMARY KEY,  -- the request, and which of its calls
+  request_id    text NOT NULL,
+  team_id       text NOT NULL,     -- text: shadow traffic has a name for one, and a deleted team's spending stays
+  period        text NOT NULL,     -- the month whose budget pays, in India: 2026-12
+  day           text NOT NULL,     -- the day whose cap pays; empty for a balance brought in
+  kind          text NOT NULL CHECK (kind IN ('call','cached','opening')),
+  provider      text NOT NULL,
+  model         text NOT NULL,
+  state         text NOT NULL CHECK (state IN ('open','settled','estimated','released','unresolved')),
+  held_micro    bigint NOT NULL CHECK (held_micro >= 0),     -- the most it may cost, in millionths of a rupee
+  held_tokens   bigint NOT NULL CHECK (held_tokens >= 0),
+  charged_micro bigint NOT NULL DEFAULT 0 CHECK (charged_micro >= 0),
+  tokens        bigint NOT NULL DEFAULT 0 CHECK (tokens >= 0),
+  opened_at     timestamptz NOT NULL DEFAULT now(),
+  closed_at     timestamptz,
+  why           text NOT NULL DEFAULT ''  -- for people: what is known about an unresolved call
+);
+CREATE INDEX IF NOT EXISTS ledger_month ON ledger (period, team_id, state) INCLUDE (charged_micro, held_micro, tokens);
+CREATE INDEX IF NOT EXISTS ledger_day ON ledger (day) INCLUDE (charged_micro, tokens);
+CREATE INDEX IF NOT EXISTS ledger_unsure ON ledger (opened_at) WHERE state IN ('open','unresolved');
+CREATE INDEX IF NOT EXISTS ledger_request ON ledger (request_id);
+-- Rows are added in order of time, so these few pages are enough to find the latest.
+CREATE INDEX IF NOT EXISTS ledger_opened ON ledger USING brin (opened_at) WITH (pages_per_range = 32);
+CREATE INDEX IF NOT EXISTS ledger_closed ON ledger USING brin (closed_at) WITH (pages_per_range = 32, autosummarize = on);
+
+-- An account that can be edited proves nothing. A row may only be closed, once; one that
+-- is unresolved may still be cleared up. What was written first never changes.
+CREATE OR REPLACE FUNCTION guard_ledger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.opened_at > now() - interval '13 months' THEN
+      RAISE EXCEPTION 'the ledger is kept for 13 months';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF (NEW.id, NEW.request_id, NEW.team_id, NEW.period, NEW.day, NEW.kind, NEW.provider, NEW.model, NEW.held_micro, NEW.held_tokens, NEW.opened_at)
+     IS DISTINCT FROM (OLD.id, OLD.request_id, OLD.team_id, OLD.period, OLD.day, OLD.kind, OLD.provider, OLD.model, OLD.held_micro, OLD.held_tokens, OLD.opened_at) THEN
+    RAISE EXCEPTION 'what was written to the ledger first cannot be changed';
+  END IF;
+  IF OLD.state IN ('settled','estimated','released') OR NEW.state = 'open' OR (OLD.state = 'unresolved' AND NEW.state = 'unresolved') THEN
+    RAISE EXCEPTION 'a ledger row cannot go from % to %', OLD.state, NEW.state;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER ledger_guard BEFORE UPDATE OR DELETE ON ledger
+  FOR EACH ROW EXECUTE FUNCTION guard_ledger();

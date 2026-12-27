@@ -67,11 +67,32 @@ type Record struct {
 	CacheQuestion    string         `json:"cache_question,omitempty"` // the earlier question, when worded differently
 	SavedMicroINR    int64          `json:"saved_micro_inr,omitempty"`
 	Experiment       string         `json:"experiment,omitempty"`
-	Arm              string         `json:"arm,omitempty"`      // a (as usual), b (the model on trial) or shadow
+	Arm              string         `json:"arm,omitempty"`    // a (as usual), b (the model on trial) or shadow
+	Caller           string         `json:"caller,omitempty"` // who was put in that arm, as a hash
+	Why              Why            `json:"why"`
 	Settings         string         `json:"settings,omitempty"` // everything else sent to the model, as JSON
 	Input            string         `json:"input,omitempty"`
 	Output           string         `json:"output,omitempty"`
 	Strict           bool           `json:"-"` // names must be hidden in Output too
+}
+
+// Why is what the gateway knew when it decided, so that a decision can be followed later.
+type Why struct {
+	Models    []Choice `json:"models,omitempty"`     // in the order they would be tried
+	CacheSkip string   `json:"cache_skip,omitempty"` // why the cache was not asked
+	Closest   string   `json:"closest,omitempty"`    // the earlier question that came closest to being reused
+	Refused   string   `json:"refused,omitempty"`    // and why it was not
+	Sure      float64  `json:"sure,omitempty"`       // how sure we were that it was the same question
+}
+
+// Choice is one model a request could have gone to.
+type Choice struct {
+	Model string `json:"model"`
+	State string `json:"state"`           // of its breaker
+	Price int64  `json:"price_micro"`     // of a million tokens, as "cheapest" compares them
+	TTFT  int    `json:"ttft_ms"`         // how soon it has been answering
+	Cases int    `json:"cases,omitempty"` // tests on this prompt that count
+	Right int    `json:"right,omitempty"`
 }
 
 // HealthPrefix is where each gateway posts its Health every few seconds.

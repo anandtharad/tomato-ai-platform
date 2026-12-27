@@ -197,7 +197,11 @@ func (c *Console) getPrompt(ctx context.Context, r *http.Request) (any, error) {
 		return nil, err
 	}
 	scores, err := c.scores(ctx, slug)
-	return map[string]any{"slug": slug, "team": team, "scores": scores, "versions": versions, "labels": labels, "moves": moves, "handovers": handovers}, err
+	if err != nil {
+		return nil, err
+	}
+	advice, err := c.advice(ctx, slug)
+	return map[string]any{"slug": slug, "team": team, "scores": scores, "advice": advice, "versions": versions, "labels": labels, "moves": moves, "handovers": handovers}, err
 }
 
 func (c *Console) addVersion(ctx context.Context, r *http.Request) (any, error) {

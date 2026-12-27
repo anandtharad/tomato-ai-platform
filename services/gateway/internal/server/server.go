@@ -26,6 +26,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"tomato/gateway/internal/cache"
+	"tomato/gateway/internal/ledger"
 	"tomato/gateway/internal/limits"
 	"tomato/gateway/internal/llm"
 	"tomato/gateway/internal/pii"
@@ -55,7 +56,8 @@ type Server struct {
 	Router   *route.Router
 	Client   *provider.Client
 	Recorder *trace.Recorder
-	PIIModel *pii.Model // nil when no guard service is configured
+	Book     *ledger.Book // nil when budgets rest on Redis alone
+	PIIModel *pii.Model   // nil when no guard service is configured
 	Cache    *cache.Cache
 	Console  http.Handler // nil when the dashboard runs elsewhere
 
@@ -96,7 +98,7 @@ func New(s *Server) *Server {
 	s.cached = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tomato_cache_lookups_total"}, []string{"result"})
 	s.reg.MustRegister(s.cached, s.requests, s.attempts, s.cost, s.overhead, s.guessed,
 		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "tomato_traces_dropped_total"}, func() float64 { return float64(s.Recorder.Dropped.Load()) }),
-		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_unsettled_requests", Help: "Spending not recorded yet"}, func() float64 { return float64(s.unsettled.Load()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_unsettled_requests", Help: "Spending not recorded yet"}, func() float64 { return float64(s.owing()) }),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tomato_inflight_requests"}, func() float64 { return float64(len(s.slots)) }))
 	for _, m := range s.Router.Catalog.Models {
 		b := s.Router.Breaker(m)
@@ -144,7 +146,7 @@ func (s *Server) ReportHealth(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
-		h := trace.Health{Gateway: host, Dropped: s.Recorder.Dropped.Load(), Inflight: len(s.slots), Unsettled: s.unsettled.Load(), Degraded: s.degraded(ctx)}
+		h := trace.Health{Gateway: host, Dropped: s.Recorder.Dropped.Load(), Inflight: len(s.slots), Unsettled: s.owing(), Degraded: s.degraded(ctx)}
 		for _, m := range s.Router.Catalog.Models {
 			h.Models = append(h.Models, trace.ModelHealth{Provider: m.Provider.Name, Model: m.ID, Breaker: s.Router.Breaker(m).State().String(), TTFT: s.Router.TTFT(m)})
 		}
@@ -160,7 +162,24 @@ func (s *Server) ReportHealth(ctx context.Context) {
 }
 
 // Drain waits for budget settlements still in flight. Call after HTTP shutdown.
-func (s *Server) Drain() { close(s.closing); s.settles.Wait() }
+func (s *Server) Drain() {
+	close(s.closing)
+	s.settles.Wait()
+	if s.Book != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.Book.Drain(ctx)
+	}
+}
+
+// owing is how many calls have ended without that being stored, here or in Redis.
+func (s *Server) owing() int64 {
+	n := s.unsettled.Load()
+	if s.Book != nil {
+		n += s.Book.Pending()
+	}
+	return n
+}
 
 type apiErr struct {
 	status          int
@@ -273,6 +292,15 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
 	}
 	if k.Team.TokenBudget >= 0 {
 		out["token_budget"] = k.Team.TokenBudget
+	}
+	if s.Book != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		// How sure the figure is. Left out while the ledger cannot be read.
+		if c, err := s.Book.Certainty(ctx, k.Team.ID, s.Limits.Period()); err == nil {
+			out["spent_known"] = map[string]any{"reported_inr": inr(c.Reported), "estimated_inr": inr(c.Estimated), "unresolved_inr": inr(c.Unresolved),
+				"unresolved_calls": c.Calls, "unresolved_at_most_inr": inr(c.AtMost)}
+		}
 	}
 	writeJSON(w, 200, out)
 }

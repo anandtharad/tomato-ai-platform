@@ -94,6 +94,8 @@ func (u user) may(method, path string) bool {
 		return u.Role == "builder" || read && u.Role == "viewer"
 	case "mcp":
 		return u.Role == "builder" || u.Role == "viewer"
+	case "ledger": // every team's spending
+		return read && u.Role != "team"
 	}
 	return false
 }

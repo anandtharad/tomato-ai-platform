@@ -1,0 +1,21 @@
+name: evidence
+# Repeats the measurements in docs/EVIDENCE.md that need public data. They depend on other
+# people's servers, so they are not part of ci.
+on:
+  push: {paths: ["services/gateway/internal/advise/**", "services/gateway/internal/stats/**", ".github/workflows/evidence.yml"]}
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  routing:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: services/gateway}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.25", cache-dependency-path: services/gateway/go.sum}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q pyarrow fsspec aiohttp && python internal/advise/testdata/routerbench.py /tmp/router.json
+      - run: go test ./internal/advise ./internal/stats -v | grep -v "^=== RUN"
+        shell: bash
+        env: {ROUTER_DATA: /tmp/router.json}

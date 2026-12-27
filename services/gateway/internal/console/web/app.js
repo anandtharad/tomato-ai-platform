@@ -386,6 +386,7 @@ async function detail(id) {
     el("a", { href: "#traces", class: "back" }, "← All requests"),
     head(title ? marked(title) : "Request", `${t.team}, ${clock(t.ts, true)}`, tag(t)),
     el("section", { class: "card" }, el("h2", {}, t.attempts.length ? "What happened" : t.cache_score || t.cache === "shared" ? "Answered from the cache, so no AI provider was called" : "Stopped before any AI provider was called"), t.attempts.length ? waterfall(t) : null),
+    why(t),
     el("div", { class: "split" },
       el("section", {}, el("h2", {}, "The conversation"), el("p", { class: "sub" }, "As the model saw it, with personal data replaced"), t.input ? el("div", { class: "talk" }, messages(t.input), t.output ? el("div", {}, el("span", {}, "Reply"), el("pre", {}, marked(t.output))) : null, t.settings ? el("details", {}, el("summary", {}, "Tools and settings sent with it"), el("pre", {}, marked(pretty(t.settings)))) : null) : el("p", { class: "none" }, old ? "Prompts and replies are deleted after 3 days." : "The text of this request was not recorded.")),
       el("section", {}, el("h2", {}, "Details"),
@@ -395,8 +396,31 @@ async function detail(id) {
           t.cache ? fact("Cache", { exact: "Same question asked before", similar: `Judged the same question, ${Math.floor(t.cache_score * 100)}% sure`, miss: "Nothing to reuse", shared: "Watched the reply to the same question, asked moments before" }[t.cache]) : null, t.cache_question ? fact("Earlier question", marked(t.cache_question)) : null,
           t.experiment ? fact("Experiment", el("a", { href: "#experiment-" + t.experiment }, `${t.experiment}, ${{ a: "as usual", b: "model on trial", shadow: "shadow copy" }[t.arm]}`)) : null,
           t.breaker_skipped.length ? fact("Skipped, resting", t.breaker_skipped.join(", ")) : null, t.chaos ? fact("Chaos test", t.chaos) : null, t.prompt ? fact("Prompt", el("a", { href: "#prompt-" + t.prompt.split("@")[0] }, t.prompt.replace("@", " version "))) : null,
+          t.ledger?.length ? fact("In the ledger", el("span", {}, t.ledger.map((l) => el("span", { class: "entry" }, { settled: l.kind === "cached" ? "Free, from the cache" : `${rupees(l.charged)} for ${l.model}`, estimated: `${rupees(l.charged)} for ${l.model}, counted by us`, released: `Nothing for ${l.model}, which refused`, open: `${l.model}, still running`, unresolved: `${l.model}: unclear, charged ${rupees(l.charged)} of at most ${rupees(l.most)}` }[l.state])))) : null,
           fact("Request id", t.request_id), fact("Settings", "Version " + t.config_version)))),
     run.length > 1 ? el("section", {}, el("h2", {}, "The whole conversation"), el("p", { class: "sub" }, `${run.length} calls, ${rupees(run.reduce((a, r) => a + r.cost, 0))}, ${ms(run.reduce((a, r) => a + r.latency_ms, 0))} in total`), run.reverse().map(requestRow)) : null].filter(Boolean));
+}
+
+// Why the cache did not answer, in words. The keys are what the gateway writes down.
+const NOT_CACHED = { tools: "it can use tools, which read live data and act", "several choices": "it asked for several answers", temperature: "it asked for variety", personal: "the answer is about the caller's own affairs, and the next person to ask is owed another", off: "the caller switched it off", "off for the team": "it is off for this team",
+  "pinned model": "one model was asked for, with no stand-in", chaos: "it was a chaos test", "no question": "it does not end with a question" };
+const NOT_SAME = { "numbers or quotes": "they name different numbers or quotes", names: "they name different people or things", "word order": "the same words in another order can mean something else", negation: "one says no where the other does not", opposites: "they ask for opposite or rival things", "one word replaced": "the word that differs changes the question", "a detail only one has": "one of them has a detail that the other lacks",
+  "not sure enough": "we were not sure enough that they mean the same", "no time to compare": "there was no time to compare them" };
+const STATE = { closed: "Working", open: "Resting", half_open: "Being tried again" };
+function why(t) {
+  const w = t.why || {}, all = w.models || [], used = t.attempts.map((a) => a.model), lines = [];
+  if (w.cache_skip) lines.push(`The cache was not asked, because ${NOT_CACHED[w.cache_skip] || w.cache_skip}.`);
+  if (w.refused) lines.push(el("span", {}, w.closest ? ["The closest earlier question was ", el("b", {}, marked(w.closest)), ". Its answer was not reused: "] : "The closest earlier question was not reused: ", `${NOT_SAME[w.refused] || w.refused}${w.sure ? `, at ${Math.floor(100 * w.sure)}%` : ""}.`));
+  if (all.length && used.length) {
+    const named = all[0].model === t.requested_model, tested = all.some((m) => m.cases), first = all.findIndex((m) => used.includes(m.model));
+    lines.push(t.arm === "b" ? "The model on trial came first, as an experiment put this caller there." : named ? "The caller named this model, so it came first." : `The order follows the policy “${t.policy}”${tested ? ", applied to how well each model does this prompt" : ""}, and then changes provider at each step.`);
+    if (first > 0) lines.push(`${all.slice(0, first).map((m) => m.model).join(" and ")} came before ${all[first].model}, but could not be asked.`);
+  }
+  if (!lines.length) return null;
+  const list = el("table");
+  if (all.length && used.length) table(list, [["Models in the order considered"], ["State then"], ...(all.some((m) => m.cases) ? [["Right on this prompt", 1]] : []), ["First words", 1], ["Price of 1M tokens", 1]], all.map((m) => el("tr", {}, el("td", {}, el("b", {}, m.model), used.includes(m.model) ? el("small", {}, m.model === t.model ? "Answered" : "Asked") : null), el("td", {}, STATE[m.state] || m.state),
+    ...(all.some((x) => x.cases) ? [num(m.cases ? `${pct(m.right || 0, m.cases)} of ${m.cases}` : "Not tested")] : []), num(ms(m.ttft_ms)), num(rupees(m.price_micro / 1e6)))), "");
+  return el("section", { class: "card" }, el("h2", {}, "Why"), lines.map((l) => el("p", {}, l)), all.length && used.length ? el("div", { class: "scroll" }, list) : null);
 }
 
 // ── routing ──

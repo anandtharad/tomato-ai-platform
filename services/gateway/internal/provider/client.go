@@ -26,6 +26,10 @@ type Error struct {
 	Unhealthy bool
 	// Transient failures are worth another try on the same model.
 	Transient bool
+	// Refused calls cannot be on anybody's bill: they never reached the provider, or it
+	// said no before doing any work. Every other failure may be on it. A 500 is not a
+	// refusal: the provider broke, and nobody knows how far it had got.
+	Refused bool
 }
 
 func (e *Error) Error() string { return e.Outcome + ": " + e.Message }
@@ -35,7 +39,9 @@ func netError(err error) *Error {
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
 		return &Error{Outcome: "timeout", Message: "provider timed out", Unhealthy: true, Transient: true}
 	}
-	return &Error{Outcome: "network", Message: "connection to provider failed", Unhealthy: true, Transient: true}
+	var op *net.OpError
+	never := errors.As(err, &op) && op.Op == "dial"
+	return &Error{Outcome: "network", Message: "connection to provider failed", Unhealthy: true, Transient: true, Refused: never}
 }
 
 func statusError(status int, body []byte, h http.Header) *Error {
@@ -43,8 +49,9 @@ func statusError(status int, body []byte, h http.Header) *Error {
 	if s, err := strconv.ParseFloat(h.Get("Retry-After"), 64); err == nil && s > 0 && s < 3600 {
 		e.RetryAfter = time.Duration(s * float64(time.Second))
 	}
+	e.Refused = status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != 499
 	switch {
-	case ownBadJSON(body):
+	case ownBadJSON(body): // it wrote an answer, and then found it wrong
 		return badJSON(e.Message)
 	case status == 429 || status == 408 || status >= 500:
 		e.Unhealthy, e.Transient = true, true
@@ -135,7 +142,7 @@ func (c *Client) Open(ctx context.Context, m *Model, r *llm.Request) (llm.Stream
 	if m.Provider.Protocol == "anthropic" {
 		b, err := anthropicBody(m, r)
 		if err != nil {
-			return nil, &Error{Outcome: "bad_request", Status: 400, Message: err.Error()}
+			return nil, &Error{Outcome: "bad_request", Status: 400, Message: err.Error(), Refused: true}
 		}
 		path, body = "/messages", b
 	} else {
@@ -144,7 +151,7 @@ func (c *Client) Open(ctx context.Context, m *Model, r *llm.Request) (llm.Stream
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return nil, &Error{Outcome: "bad_request", Status: 400, Message: "request could not be encoded"}
+		return nil, &Error{Outcome: "bad_request", Status: 400, Message: "request could not be encoded", Refused: true}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.Provider.BaseURL+path, bytes.NewReader(raw))
 	if err != nil {

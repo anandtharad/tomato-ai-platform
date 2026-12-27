@@ -1,6 +1,6 @@
 name: ci
 on:
-  push: {branches: [main]}
+  push:  # any branch: work in progress is tested before anybody asks to merge it
   pull_request:
 permissions: {contents: read}
 jobs:
@@ -8,6 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       redis: {image: "redis:7.4-alpine", ports: ["6379:6379"]}
+      postgres: {image: "postgres:16-alpine", env: {POSTGRES_PASSWORD: dev}, ports: ["5432:5432"], options: "--health-cmd pg_isready --health-interval 2s --health-retries 15"}
     defaults: {run: {working-directory: services/gateway}}
     steps:
       - uses: actions/checkout@v4
@@ -15,7 +16,24 @@ jobs:
         with: {go-version: "1.25", cache-dependency-path: services/gateway/go.sum}
       - run: go vet ./...
       - run: go test -race ./...
-        env: {TEST_REDIS_URL: "redis://localhost:6379/0"}
+        env: {TEST_REDIS_URL: "redis://localhost:6379/0", TEST_DATABASE_URL: "postgresql://postgres:dev@localhost:5432/postgres"}
+  # Gateways are killed, cut off and robbed of their Redis; every rupee must be accounted for.
+  crash:
+    runs-on: ubuntu-latest
+    services:
+      redis: {image: "redis:7.4-alpine", ports: ["6379:6379"]}
+      postgres: {image: "postgres:16-alpine", env: {POSTGRES_PASSWORD: dev}, ports: ["5432:5432"], options: "--health-cmd pg_isready --health-interval 2s --health-retries 15"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.25", cache-dependency-path: services/gateway/go.sum}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r tests/crash/requirements.txt
+      - run: mkdir /tmp/bin && go build -o /tmp/bin/ ./cmd/gateway ./cmd/mockllm
+        working-directory: services/gateway
+      - run: python -m pytest -q tests/crash
+        env: {BIN: "/tmp/bin", DATABASE_URL: "postgresql://postgres:dev@localhost:5432/postgres", REDIS_URL: "redis://localhost:6379/0"}
   contract:
     runs-on: ubuntu-latest
     steps:

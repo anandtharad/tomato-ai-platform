@@ -1,5 +1,6 @@
 """Where the agent keeps its records: Postgres when DATABASE_URL is set, otherwise
-memory, which a restart empties. Both take the same SQL."""
+memory, which a restart empties. Both take the same SQL. Memory is for a demo: with
+AGENT_MODE=production there is Postgres or there is no agent."""
 import contextlib
 import sqlite3
 import threading
@@ -21,8 +22,16 @@ CREATE TABLE IF NOT EXISTS wrong_passwords (who TEXT NOT NULL, at DOUBLE PRECISI
 """
 
 
+class Unavailable(Exception):
+    """The records cannot be reached. Nothing may be promised until they can: a change may
+    even have been stored, with only the answer lost."""
+
+
 class Memory:
     lasting = False
+
+    def alive(self):
+        return True
 
     def __init__(self, path=":memory:"):
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -54,9 +63,13 @@ class Postgres:
         import psycopg
         import psycopg.rows
         import psycopg_pool
+        self.gone = (psycopg.OperationalError, psycopg.InterfaceError, psycopg_pool.PoolTimeout, psycopg_pool.PoolClosed)
         # A schema of its own, so the platform's tables can share the database.
         psycopg.connect(url, connect_timeout=10).close()  # says at once if the address is wrong
-        self.pool = psycopg_pool.ConnectionPool(url, min_size=1, max_size=4, check=psycopg_pool.ConnectionPool.check_connection,
+        # Left alone, the pool waits longer after each failed attempt, for minutes in the end,
+        # and refuses everybody although the database is back. Given up after 3 seconds, it
+        # tries afresh with the next request.
+        self.pool = psycopg_pool.ConnectionPool(url, min_size=1, max_size=4, timeout=5, reconnect_timeout=3, check=psycopg_pool.ConnectionPool.check_connection,
                                                 kwargs={"row_factory": psycopg.rows.dict_row, "options": "-c search_path=refund_agent"})
         with self.pool.connection() as c:
             c.execute("SELECT pg_advisory_xact_lock(77341)")
@@ -64,15 +77,29 @@ class Postgres:
             c.execute(SCHEMA)
 
     @contextlib.contextmanager
+    def reach(self):
+        try:
+            with self.pool.connection() as c:
+                yield c
+        except self.gone as e:  # its message could hold the address
+            raise Unavailable(type(e).__name__) from None
+
+    def alive(self):
+        try:
+            return bool(self.all("SELECT 1 AS x"))
+        except Unavailable:
+            return False
+
+    @contextlib.contextmanager
     def change(self, about=""):
         """Everything inside happens at once or not at all. Changes about the same
         customer wait for each other, on every copy of the agent."""
-        with self.pool.connection() as c:
+        with self.reach() as c:
             c.execute("SELECT pg_advisory_xact_lock(77342, %s)", (zlib.crc32(about.encode()) - 2**31,))
             yield lambda q, a=(): c.execute(q.replace("?", "%s"), a)
 
     def all(self, q, *a):
-        with self.pool.connection() as c:
+        with self.reach() as c:
             return c.execute(q.replace("?", "%s"), a).fetchall()
 
 
@@ -84,13 +111,23 @@ def private(url):
     return url + ("&" if "?" in url else "?") + "sslmode=require"
 
 
-def open_store(url):
-    """A database that cannot be reached must not take the agent down: it starts with
-    records in memory instead, and its page says so."""
+MODES = ("demo", "production")
+
+
+def open_store(url, mode="demo"):
+    """In a demo, a database that cannot be reached must not take the agent down: it starts
+    with records in memory instead, and its page says so. In production it must: a refund
+    that a restart forgets is worse than no agent."""
+    if mode not in MODES:
+        raise SystemExit(f"AGENT_MODE must be one of: {', '.join(MODES)}")
     if not url:
+        if mode == "production":
+            raise SystemExit("AGENT_MODE=production needs DATABASE_URL: refunds are not kept in memory")
         return Memory()
     try:
         return Postgres(private(url.strip()))
     except Exception as e:  # the message could hold the address, so only its kind is shown
+        if mode == "production":
+            raise SystemExit(f"DATABASE_URL cannot be used ({type(e).__name__}), and AGENT_MODE=production does not start without it") from None
         print(f"DATABASE_URL cannot be used ({type(e).__name__}); records are kept in memory until the next restart", flush=True)
         return Memory()

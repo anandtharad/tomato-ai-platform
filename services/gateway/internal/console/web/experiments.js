@@ -15,11 +15,11 @@ function newExperiment(over) {
   const models = [...new Set((over.health || []).flatMap((g) => g.models.map((m) => m.model)))].sort();
   const name = el("input", { size: "24", placeholder: "e.g. try-gemini", autocomplete: "off" }), kind = el("select", {}, el("option", { value: "shadow" }, "Shadow: compare in private"), el("option", { value: "ab" }, "A/B test: some callers get it"));
   const model = el("select", {}, models.map((m) => el("option", { value: m }, m))), team = el("input", { size: "24", placeholder: "Every team", autocomplete: "off" }), part = el("input", { type: "number", min: 1, max: 100, value: 10 });
-  const about = el("p", { class: "sub" });
-  const explain = () => (about.textContent = kind.value === "shadow" ? "The model gets a copy of each chosen request after the caller has been answered. Nobody sees its replies but you. It costs extra, up to the shadow budget." : "Chosen callers are answered by the model on trial, and always the same ones. If it fails, the usual models step in. Callers who name a model are left out.");
+  const least = el("input", { type: "number", min: 1, max: 50, value: 5 }), about = el("p", { class: "sub" }), leastField = field("Smallest difference that matters, points", least, "Fixed once the test has started");
+  const explain = () => (about.textContent = kind.value === "shadow" ? "The model gets a copy of each chosen request after the caller has been answered. Nobody sees its replies but you. It costs extra, up to the shadow budget." : "Chosen callers are answered by the model on trial, and always the same ones. If it fails, the usual models step in. Callers who name a model are left out.", leastField.hidden = kind.value === "shadow");
   kind.addEventListener("change", explain); explain();
-  openForm("New experiment", null, about, el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, el("div", { class: "fields" }, field("Name", name), field("Kind", kind), field("Model on trial", model), field("Team", team, "Empty for every team"), field("Share of requests, %", part)),
-    el("div", { class: "row" }, act("Start", async () => { const e = await get("experiments", { body: { name: name.value.trim(), kind: kind.value, model: model.value, team: team.value.trim(), percent: Number(part.value) } }); location.hash = "experiment-" + e.name; }, "main"))));
+  openForm("New experiment", null, about, el("form", { class: "editor", onsubmit: (e) => e.preventDefault() }, el("div", { class: "fields" }, field("Name", name), field("Kind", kind), field("Model on trial", model), field("Team", team, "Empty for every team"), field("Share of requests, %", part), leastField),
+    el("div", { class: "row" }, act("Start", async () => { const e = await get("experiments", { body: { name: name.value.trim(), kind: kind.value, model: model.value, team: team.value.trim(), percent: Number(part.value), matters: Number(least.value) } }); location.hash = "experiment-" + e.name; }, "main"))));
 }
 
 async function experimentPage(id) {
@@ -29,8 +29,12 @@ async function experimentPage(id) {
   table(t, [[""], ...e.arms.map((a) => [label[a.arm], 1])], e.arms.some((a) => a.requests) ? [line("Requests", (a) => count(a.requests)), line("Answered from the cache", (a) => count(a.cached)), line("Failed", (a) => pct(a.failed, a.requests)), line("Needed another model", (a) => pct(a.rescued, a.requests)),
     line("Response time, p50", (a) => ms(a.p50)), line("Response time, p95", (a) => ms(a.p95)), line("First token, p50", (a) => ms(a.ttft)), line("Cost per 1,000 requests", (a) => money(a.cost_per_1000)),
     ...(e.kind === "ab" ? [line("Average score from callers", (a) => (a.scores ? `${(100 * a.score).toFixed(0)}% of ${count(a.scores)}` : "None yet"))] : [])] : [], "No request has been part of this yet.");
-  const q = e.quality, quality = e.kind !== "ab" ? null : el("p", {}, !q ? "Quality is compared once both arms have been used." : q.needed ? `Quality is compared once each arm has ${q.needed} scores. Callers send them to POST /v1/feedback.`
-    : `Scores: ${label.b} is ${(100 * Math.abs(q.diff)).toFixed(1)} points ${q.diff >= 0 ? "higher" : "lower"}. The chance that it is really better is ${q.p_better > 0.999 ? "over 99.9" : (100 * q.p_better).toFixed(1)}%.`);
+  const q = e.quality, points = (x) => `${x > 0 ? "+" : ""}${(100 * x).toFixed(1)}`, least = Math.round(100 * e.matters);
+  const says = { better: `${label.b} is better.`, worse: `${label.b} is worse.`, same: `They are equally good: any difference is under ${least} points.`, open: "Not settled yet." };
+  const quality = e.kind !== "ab" ? null : !q ? el("p", {}, "Quality is compared once both arms have been used.") : q.needed ? el("p", {}, `Quality is compared once ${q.needed} callers in each arm have sent a score to POST /v1/feedback.`)
+    : q.verdict === "split" ? el("p", {}, el("span", { class: "state bad" }, "Do not trust this test."), ` ${count(q.callers[0])} callers were answered as usual and ${count(q.callers[1])} by the model on trial, which is not the split that was asked for. Something other than chance decides who gets which.`)
+    : el("div", {}, el("p", {}, el("b", {}, says[q.verdict]), ` The difference in score is ${points(q.diff)} points, and somewhere between ${points(q.low)} and ${points(q.high)}.${q.missing ? ` About ${count(q.missing)} more callers would settle a difference of ${least} points.` : ""}`),
+      el("p", { class: "sub" }, "You can look as often as you like: this range is right 95% of the time even if you check it after every score. Several scores from one caller count as one opinion."));
   const pairs = (e.pairs || []).map((p) => el("div", { class: "pairs" }, el("div", {}, el("span", { class: "muted" }, "asked"), messages(p.input).at(-1)?.querySelector("pre") || "–"),
     el("div", {}, el("a", { class: "muted", href: "#trace-" + p.request_id }, `${p.model}, ${ms(p.latency_ms)}, ${rupees(p.cost)}`), el("pre", {}, p.output || "–")),
     el("div", {}, el("a", { class: "muted", href: "#trace-" + p.shadow_id }, `${e.model}, ${ms(p.shadow_ms)}, ${rupees(p.shadow_cost)}`), el("pre", {}, p.shadow_output || "No reply"))));

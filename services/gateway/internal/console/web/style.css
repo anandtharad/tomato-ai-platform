@@ -160,3 +160,4 @@ details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 dialog:has(table) { width: min(900px, 94vw); max-width: none; }
 .parts th { color: var(--ink); font-weight: 600; border-bottom: 0; padding-bottom: 0; }
 .cases.edit th small { display: block; font-weight: 400; }
+.entry { display: block; }

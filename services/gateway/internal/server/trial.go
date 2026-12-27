@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math/rand/v2"
@@ -49,7 +50,7 @@ func (s *Server) assign(t *store.Team, req *llm.Request, plan []*provider.Model,
 	if who == "" {
 		who = rec.RequestID
 	}
-	rec.Experiment, rec.Arm = e.Name, "a"
+	rec.Experiment, rec.Arm, rec.Caller = e.Name, "a", fmt.Sprintf("%016x", hash(e.Name, who))
 	if share(e.Name, who) >= e.Percent {
 		return plan, ""
 	}
@@ -60,14 +61,15 @@ func (s *Server) assign(t *store.Team, req *llm.Request, plan []*provider.Model,
 }
 
 // share maps a caller to 0..99, differently for each experiment.
-func share(experiment, who string) int {
+func share(experiment, who string) int { return int(hash(experiment, who) % 100) }
+
+func hash(experiment, who string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(experiment + "\x00" + who))
 	x := h.Sum64()
 	x ^= x >> 33 // FNV's low bits follow the last letters too closely
 	x *= 0xff51afd7ed558ccd
-	x ^= x >> 33
-	return int(x % 100)
+	return x ^ x>>33
 }
 
 // shadow sends a copy of an answered request to a model on trial and records its
@@ -124,7 +126,7 @@ func (s *Server) runShadow(req *llm.Request, m *provider.Model, rec *trace.Recor
 	rec.Provider, rec.Model, rec.LatencyMs = m.Provider.Name, m.ID, time.Since(start).Milliseconds()
 	if c := out.call; c != nil {
 		u, est := usageOf(c, req)
-		paid(rec, b.add(m, u))
+		paid(rec, b.add(m, u, est))
 		rec.Status, rec.TTFTMs, rec.UsageEstimated = 200, c.ttft.Milliseconds(), est
 		rec.PromptTokens, rec.CompletionTokens = u.PromptTokens, u.CompletionTokens
 		rec.Output = s.recorded(rec, c, nil)
@@ -133,6 +135,7 @@ func (s *Server) runShadow(req *llm.Request, m *provider.Model, rec *trace.Recor
 		e := finalError(out)
 		rec.Status, rec.ErrorType = e.status, e.code
 	}
+	b.end()
 	rec.CostMicroINR = b.owed
 	s.settle(shadowTeam, d, rec.RequestID, b.owed, rec.PromptTokens+rec.CompletionTokens)
 	s.Recorder.Send(rec)

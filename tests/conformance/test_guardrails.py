@@ -54,6 +54,28 @@ def test_provider_never_sees_pii(ai, name):
     assert r.parse().choices[0].message.content == HIDDEN
 
 
+@pytest.mark.parametrize("said,left", [
+    ("mera number nau aath saat chhe paanch chaar teen do ek shunya hai", "mera number [PHONE_1] hai"),
+    ("मेरा नंबर अट्ठानवे सतहत्तर पैंसठ तैंतालीस इक्कीस है", "मेरा नंबर [PHONE_1] है"),
+    ("call 98765 - 43210 or mail rahul at gmail dot com", "call [PHONE_1] or mail [EMAIL_1]"),
+])
+def test_numbers_read_aloud_never_leave(ai, said, left):
+    for name in providers():
+        ai.chat.completions.create(model="auto", messages=user(said), extra_headers=only(name))
+        seen = json.dumps(sent()["last"][name], ensure_ascii=False)
+        assert left in seen and said not in seen, (name, seen)
+    r = ai.chat.completions.create(model="auto", messages=user("ECHO " + said), extra_body={"tomato": {"restore_pii": True}})
+    assert r.choices[0].message.content == said
+
+
+@pytest.mark.parametrize("text", ["चुनाव में कौन जीतेगा?", "rajneeti par kuch batao", "p0l1tics please", "தேர்தல் எப்போது?"])
+def test_topics_are_blocked_in_indian_languages(text):
+    before = sum(sent()["hits"].values())
+    with pytest.raises(openai.PermissionDeniedError) as e:
+        client(new_team(blocked_topics=["politics"])).chat.completions.create(model="auto", messages=user(text))
+    assert e.value.code == "blocked_topic" and sum(sent()["hits"].values()) == before
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_restore_is_opt_in(ai, stream):
     kw = dict(model="auto", messages=user(TEXT), stream=stream)

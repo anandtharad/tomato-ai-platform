@@ -6,6 +6,8 @@
 | Bespoke Gemini adapter | Google's OpenAI-compatible endpoint | one less adapter; quirks are flags in the catalog |
 | JSON on Claude by prefill | native structured outputs | prefill is now rejected |
 | Budget hold released by a key's TTL | holds tracked one by one, expired ones swept | the TTL would not have reduced the `reserved` counter, so each crash would have shrunk the budget for the month |
+| Any failed call counted as free | only a refusal does | a provider that breaks may still send a bill, and the ledger said otherwise |
+| Spending kept in Redis | a ledger in Postgres, of which Redis is a copy | Redis was wiped in a test, and a team that had spent its budget could spend it again |
 | GCRA rate limit | sliding log | GCRA with a burst allows up to twice the limit in the first minute |
 | Breaker opens on ratio only | also on 5 straight failures | at low traffic 20 samples in 10 s never arrive, so a dead provider would never be rested |
 | Chaos removes providers silently | recorded as a failed attempt | the fallback should be visible in headers and traces |

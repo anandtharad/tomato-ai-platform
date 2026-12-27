@@ -79,7 +79,7 @@ def test_scores_decide_quality(team, start):
     name = start("ab", 50)
     n = {"a": 0, "b": 0}
     for i in range(400):
-        if min(n.values()) >= 25:
+        if min(n.values()) >= 45:
             break
         h = ask(team[1], f"s{i}")
         arm = h["x-tomato-experiment"][-1]
@@ -87,7 +87,24 @@ def test_scores_decide_quality(team, start):
         n[arm] += 1
         assert http("POST", "/v1/feedback", {"request_id": h["x-request-id"], "score": float(good)}, {"Authorization": "Bearer " + team[2]})[0] == 200
     e = report(name, lambda e: len(e["arms"]) == 2 and sum(a["scores"] for a in e["arms"]) == sum(n.values()))
-    assert e["quality"]["diff"] > 0.4 and e["quality"]["p_better"] > 0.99
+    q = e["quality"]
+    assert q["verdict"] == "better" and 0 < q["low"] < q["diff"] < q["high"] and q["diff"] > 0.4
+
+
+def test_few_or_equal_scores_decide_nothing(team, start):
+    name = start("ab", 50, matters=10)
+    n, talker = {"a": 0, "b": 0}, None
+    while min(n.values()) < 25:
+        h = ask(team[1], f"s{sum(n.values())}")
+        arm = h["x-tomato-experiment"][-1]
+        n[arm] += 1
+        assert http("POST", "/v1/feedback", {"request_id": h["x-request-id"], "score": float(n[arm] % 5 > 0)}, {"Authorization": "Bearer " + team[2]})[0] == 200
+        talker = f"s{sum(n.values()) - 1}" if arm == "b" else talker
+    for _ in range(30):  # one caller who complains again and again is still one caller
+        h = ask(team[1], talker)
+        assert http("POST", "/v1/feedback", {"request_id": h["x-request-id"], "score": 0.0}, {"Authorization": "Bearer " + team[2]})[0] == 200
+    q = report(name, lambda e: len(e["arms"]) == 2 and sum(a["scores"] for a in e["arms"]) == sum(n.values()) + 30)["quality"]
+    assert q["verdict"] == "open" and q["low"] < 0 < q["high"] and q["missing"] > 100
 
 
 def test_feedback_is_checked(team):

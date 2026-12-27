@@ -25,6 +25,7 @@ services:
       CHAOS_ENABLED: ${CHAOS_ENABLED:-true}
       GLOBAL_DAILY_CAP_INR: ${GLOBAL_DAILY_CAP_INR:-500}
       INR_PER_USD: ${INR_PER_USD:-92.95}
+      LEDGER: ${LEDGER:-on}
       MODELS_URL: http://models:8082
       CACHE_REDIS_URL: redis://cache:6379/0
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -50,6 +51,7 @@ services:
       DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
       REDIS_URL: redis://redis:6379/0
       CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?set in .env}
+      LEDGER: ${LEDGER:-on}
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
       AUTO_EVAL_CALLS_PER_DAY: ${AUTO_EVAL_CALLS_PER_DAY:-240}
@@ -73,6 +75,7 @@ services:
       GATEWAY_PUBLIC_URL: ${PUBLIC_URL:-http://localhost}
       TOMATO_API_KEY: ${AGENT_API_KEY:-}
       DATABASE_URL: postgresql://tomato:${POSTGRES_PASSWORD}@postgres:5432/tomato
+      AGENT_MODE: ${AGENT_MODE:-demo}
       TICKET_WEBHOOK: ${TICKET_WEBHOOK:-}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
       AGENT_PASSWORD: ${CONSOLE_PASSWORD}

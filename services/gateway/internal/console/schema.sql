@@ -45,6 +45,8 @@ ALTER TABLE traces ADD COLUMN IF NOT EXISTS experiment text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS arm text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS settings text NOT NULL DEFAULT '';
 ALTER TABLE traces ADD COLUMN IF NOT EXISTS ranked text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS caller text NOT NULL DEFAULT '';
+ALTER TABLE traces ADD COLUMN IF NOT EXISTS why jsonb NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS traces_experiment ON traces (experiment, ts DESC) WHERE experiment <> '';
 
 -- Running totals for the overview; see rollup.go.
