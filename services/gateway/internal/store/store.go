@@ -75,9 +75,7 @@ type Store struct {
 	mu     sync.Mutex // one reload at a time
 
 	fresh   atomic.Int64 // when the database last answered, in Unix seconds
-	checks  sync.Mutex   // how many unknown keys were looked up in this second
-	checked time.Time
-	left    int
+	unknown checker      // looks for keys that are new to us
 }
 
 // dial opens connections that notice when the other end is gone. A database that is
@@ -105,6 +103,7 @@ func Open(ctx context.Context, url, pepper string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{pool: pool, pepper: []byte(pepper)}
+	s.unknown.read = s.refresh
 	// The lock stops two replicas migrating at once.
 	if _, err = pool.Exec(ctx, "BEGIN; SELECT pg_advisory_xact_lock(7061); "+schema+"; COMMIT;"); err != nil {
 		return nil, err
@@ -426,16 +425,9 @@ func (s *Store) Authenticate(ctx context.Context, token string) *Key {
 	if k == nil {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		// Made-up keys must not turn into a stream of database reads. A real new one is
-		// announced to every gateway anyway; this only covers a missed announcement.
-		s.checks.Lock()
-		if now := time.Now(); now.Sub(s.checked) > time.Second {
-			s.checked, s.left = now, checksPerSecond
-		}
-		s.left--
-		spent := s.left < 0
-		s.checks.Unlock()
-		if spent || s.refresh(ctx) != nil {
+		// A new key is announced to every gateway anyway. This covers the moment until the
+		// announcement arrives, or one that was missed.
+		if s.unknown.check(ctx) != nil {
 			return nil
 		}
 		if k = s.snap.Load().keys[id]; k == nil {
@@ -447,8 +439,6 @@ func (s *Store) Authenticate(ctx context.Context, token string) *Key {
 	}
 	return k
 }
-
-const checksPerSecond = 20
 
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 

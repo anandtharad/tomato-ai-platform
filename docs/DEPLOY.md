@@ -5,7 +5,7 @@ New accounts get a trial: 30 days or $5 of use, whichever ends first. After it R
 1. Sign in at [railway.com](https://railway.com) with the GitHub account that owns this repository.
 2. **New Project → Deploy from GitHub repo →** `tomato-ai-platform`.
 3. In the project, add **Database → PostgreSQL**, then **Database → Redis**.
-4. Open the `tomato-ai-platform` service. Set **Settings → Root Directory** to `services/gateway`. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key. `CONSOLE_PASSWORD` protects the dashboard and needs 12 or more characters.
+4. Open the `tomato-ai-platform` service. Set **Settings → Root Directory** to `services/gateway` and **Settings → Config-as-code** to `/services/gateway/railway.json`: Railway does not look for that file in the root directory by itself. In **Variables → Raw Editor**, paste this and fill in the blanks. `KEY_PEPPER` is any random string of 32 or more characters; changing it later invalidates every issued key. `CONSOLE_PASSWORD` protects the dashboard and needs 12 or more characters.
 
    ```
    DATABASE_URL=${{Postgres.DATABASE_URL}}
@@ -27,7 +27,7 @@ With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the 
 ## The refund agent
 
 1. In the same project, **New → GitHub Repo → `tomato-ai-platform`** again. Rename the new service `agent`.
-2. In `agent`: **Settings → Root Directory** → `services/agent`.
+2. In `agent`: **Settings → Root Directory** → `services/agent`, and **Settings → Config-as-code** → `/services/agent/railway.json`.
 3. Add these variables, with your gateway's domain:
 
    ```
@@ -54,7 +54,7 @@ Nothing to set up. The gateway's image holds three small models: one for the cac
 - `AUTO_EVAL_CALLS_PER_DAY` on the gateway limits the evals that new prompt versions start by themselves; 0 turns them off.
 - Backups are not automatic. See [RUNBOOK.md](RUNBOOK.md#backups).
 
-An update starts the new copy beside the old one, which gets 30 seconds to finish what it is doing (`overlapSeconds` and `drainingSeconds` in each `railway.json`). Railway's own default is none.
+An update starts the new copy beside the old one, which gets 30 seconds to finish what it is doing (`overlapSeconds` and `drainingSeconds` in each `railway.json`). Railway's own default is none, so without the Config-as-code path the site is away for a second or two.
 
 Do not set `MOCK_LLM_URL`: it replaces real models with a simulator.
 
