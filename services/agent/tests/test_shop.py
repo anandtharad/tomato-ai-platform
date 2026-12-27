@@ -4,7 +4,7 @@ import threading
 import pytest
 
 from shop import DEMO, Shop, Tools
-from store import open_store
+from store import open_store, private
 
 PG = os.environ.get("TEST_DATABASE_URL")
 
@@ -153,3 +153,16 @@ def test_a_restart_forgets_nothing(shop):
     again = Shop(open_store(PG))
     assert again.outcome("OD-77343")["refund_inr"] == 110 and "already" in refund(again, "OD-77343", "LATE")["refused"]
     again.store.pool.close()
+
+
+def test_an_address_on_the_internet_is_encrypted():
+    assert private("postgresql://u:p@x.proxy.rlwy.net:1234/railway").endswith("/railway?sslmode=require")
+    for same in ("postgresql://u:p@postgres:5432/t", "postgresql://u:p@postgres.railway.internal:5432/t", "postgresql://u:p@db.example.com/t?sslmode=verify-full"):
+        assert private(same) == same
+
+
+@pytest.mark.parametrize("url", ["postgresql://u:secret@127.0.0.1:1/x", "not an address", "${{Postgres.DATABASE_URL}}"])
+def test_a_wrong_address_does_not_stop_the_agent(url, capsys):
+    pytest.importorskip("psycopg")
+    assert not open_store(url).lasting
+    assert "secret" not in capsys.readouterr().out

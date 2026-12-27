@@ -4,6 +4,7 @@ import contextlib
 import sqlite3
 import threading
 import zlib
+from urllib.parse import urlsplit
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, email TEXT NOT NULL);
@@ -50,9 +51,11 @@ class Postgres:
     lasting = True
 
     def __init__(self, url):
+        import psycopg
         import psycopg.rows
         import psycopg_pool
         # A schema of its own, so the platform's tables can share the database.
+        psycopg.connect(url, connect_timeout=10).close()  # says at once if the address is wrong
         self.pool = psycopg_pool.ConnectionPool(url, min_size=1, max_size=4, check=psycopg_pool.ConnectionPool.check_connection,
                                                 kwargs={"row_factory": psycopg.rows.dict_row, "options": "-c search_path=refund_agent"})
         with self.pool.connection() as c:
@@ -73,5 +76,21 @@ class Postgres:
             return c.execute(q.replace("?", "%s"), a).fetchall()
 
 
+def private(url):
+    """An address on the open internet must be encrypted, unless it says otherwise."""
+    host = urlsplit(url).hostname or ""
+    if "sslmode=" in url or "." not in host or host.endswith(".internal") or host == "127.0.0.1":
+        return url
+    return url + ("&" if "?" in url else "?") + "sslmode=require"
+
+
 def open_store(url):
-    return Postgres(url) if url else Memory()
+    """A database that cannot be reached must not take the agent down: it starts with
+    records in memory instead, and its page says so."""
+    if not url:
+        return Memory()
+    try:
+        return Postgres(private(url.strip()))
+    except Exception as e:  # the message could hold the address, so only its kind is shown
+        print(f"DATABASE_URL cannot be used ({type(e).__name__}); records are kept in memory until the next restart", flush=True)
+        return Memory()

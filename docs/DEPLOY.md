@@ -35,7 +35,7 @@ With `CONSOLE_PASSWORD` set, the gateway also runs trace storage, evals and the 
    AGENT_PASSWORD=
    ```
 
-   To keep its records through restarts, also add `DATABASE_URL=${{Postgres.DATABASE_URL}}`. It uses tables of its own there. `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
+   To keep its records through restarts, also add `DATABASE_URL=${{Postgres.DATABASE_URL}}`. It uses tables of its own there. That works only if the agent is in the same Railway project as Postgres. From another project, use the value of Postgres's `DATABASE_PUBLIC_URL`, which needs public access switched on and so puts the database's door on the internet; the agent insists on encryption then. If the address cannot be used, the agent starts with its records in memory and says so on its page. `AGENT_PASSWORD` needs 12 or more characters; using the dashboard's password keeps things simple. With `EVAL_HOOKS_ENABLED` on at the gateway, the agent creates its own team with a ₹50 budget. Otherwise give it a key in `TOMATO_API_KEY`.
 4. **Settings → Networking → Generate Domain.** Each run makes 2 to 4 model calls.
 
 ## The platform's own models
