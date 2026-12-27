@@ -297,4 +297,4 @@ The full list, what each decision changed, the faults I found, and the mistakes 
 - **Unknown model names** are routed by policy, as the brief asks. Set `"fallback": false` to insist on a model.
 - **One region, one database, no paid support.** See [docs/RUNBOOK.md](docs/RUNBOOK.md) for alerts, backups and what to do when something breaks, and [SECURITY.md](SECURITY.md) for what is and is not defended against.
 
-Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md), and a review of the code with what came of it in [docs/REVIEW.md](docs/REVIEW.md).
+Prices and model settings are in [`catalog.json`](services/gateway/internal/provider/catalog.json), read from the providers' pricing pages on 2026-12-25. Departures from the original design are in [docs/CHANGES.md](docs/CHANGES.md).

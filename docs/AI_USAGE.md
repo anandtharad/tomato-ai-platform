@@ -5,7 +5,7 @@ I built this with AI assistants, which wrote most of the code under my direction
 | Tool | Used for |
 |---|---|
 | Claude Code | drafting the plan, writing the code, tests and documents, running load tests, fixing faults |
-| A second AI assistant | one review of the code; its findings are in [REVIEW.md](REVIEW.md) |
+| A second AI assistant | one review of the code, whose findings were checked before anything was changed |
 
 ## Decisions I made, and what each changed
 
