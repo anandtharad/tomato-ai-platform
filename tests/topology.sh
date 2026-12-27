@@ -13,8 +13,8 @@ say() { echo "== $*"; }
 die() { echo "FAILED: $*"; docker logs --tail 30 $N-g 2>&1 || true; exit 1; }
 until_ok() { for _ in $(seq "$1"); do if eval "$2" >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
 
-docker network create $N >/dev/null
-docker run -d --network $N --name $N-p -p 25432:5432 -e POSTGRES_PASSWORD=dev -e POSTGRES_USER=tomato postgres:16-alpine >/dev/null
+docker network create --subnet 10.77.0.0/24 $N >/dev/null
+docker run -d --network $N --ip 10.77.0.50 --name $N-p -p 25432:5432 -e POSTGRES_PASSWORD=dev -e POSTGRES_USER=tomato postgres:16-alpine >/dev/null
 docker run -d --network $N --name $N-r redis:7.4-alpine >/dev/null
 docker run -d --network $N --name $N-m -e TOKEN_DELAY_MS=150 "$MOCK" >/dev/null
 until_ok 30 "docker exec $N-p pg_isready -U tomato -h 127.0.0.1" || die "no database"
@@ -46,6 +46,14 @@ ask '{"model":"auto","messages":[{"role":"user","content":"ECHO I am Priya Sharm
 ask "$HI" | grep -q '"content"' || die "an ordinary request failed"
 until_ok 60 '[ -n "$(models)" ] && ask "$STRICT" | grep PERSON_1' || die "the models did not come back"
 [ "$(models)" != "$old" ] || die "the process was never killed"
+
+say "the database vanishes without a word, as when its host is replaced: the gateway notices, and hears of changes again"
+docker network disconnect $N $N-p; sleep 12
+ask "$HI" | grep -q '"content"' || die "a request failed without the database"
+docker network connect --ip 10.77.0.60 $N $N-p # somewhere else: nobody answers on the old connections
+until_ok 60 "curl -sf $U/readyz | grep '\"degraded\":\[\]'" || die "still cut off a minute later: $(curl -s $U/readyz)"
+docker exec $N-p psql -U tomato -qc "UPDATE teams SET policy = 'best'" >/dev/null
+until_ok 45 "ask '$HI' >/dev/null; curl -s -D - -o /dev/null $U/v1/chat/completions -H 'Authorization: Bearer $KEY' -d '$HI' | grep -i 'x-tomato-policy: best'" || die "a change did not arrive"
 
 say "Redis goes away while a reply streams: its cost is recorded once it is back"
 before=$(usage | grep -oE '"requests":[0-9]+')

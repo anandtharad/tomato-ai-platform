@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -78,11 +80,27 @@ type Store struct {
 	left    int
 }
 
+// dial opens connections that notice when the other end is gone. A database that is
+// moved or loses its network says no goodbye, and by default a query on the old
+// connection waits a quarter of an hour.
+func dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 5 * time.Second, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3},
+		Control: func(_, _ string, c syscall.RawConn) error {
+			return c.Control(func(fd uintptr) { limitUnanswered(fd, 15*time.Second) })
+		}}
+	return d.DialContext(ctx, network, addr)
+}
+
 func Open(ctx context.Context, url, pepper string) (*Store, error) {
 	if len(pepper) < 32 {
 		return nil, errors.New("KEY_PEPPER must be at least 32 characters")
 	}
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.DialFunc = dial
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -335,21 +353,31 @@ func (s *Store) Watch(ctx context.Context) {
 }
 
 func (s *Store) listen(ctx context.Context) error {
-	conn, err := s.pool.Acquire(ctx)
+	short := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 5*time.Second) }
+	first, done := short()
+	defer done()
+	conn, err := s.pool.Acquire(first)
 	if err != nil {
 		return err
 	}
 	raw := conn.Hijack() // a waiting connection must not go back to the pool
-	defer raw.Close(context.WithoutCancel(ctx))
-	if _, err = raw.Exec(ctx, "LISTEN tomato_config"); err != nil {
+	defer func() {
+		bye, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer done()
+		_ = raw.Close(bye)
+	}()
+	if _, err = raw.Exec(first, "LISTEN tomato_config"); err != nil {
 		return err
 	}
 	for {
-		if err := s.refresh(ctx); err != nil {
+		look, done := short()
+		err := s.refresh(look)
+		done()
+		if err != nil {
 			return err
 		}
 		wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-		_, err := raw.WaitForNotification(wait)
+		_, err = raw.WaitForNotification(wait)
 		expired := wait.Err() != nil && ctx.Err() == nil
 		cancel()
 		if err != nil && !expired {

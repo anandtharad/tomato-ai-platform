@@ -81,6 +81,7 @@ func (m *Model) Alive(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10)) // read to the end, or the connection is cut off
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return false

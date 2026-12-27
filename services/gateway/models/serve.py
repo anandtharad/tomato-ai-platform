@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import socket
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -185,6 +186,10 @@ class Server(ThreadingHTTPServer):
     address_family = socket.AF_INET6 if DUAL else socket.AF_INET
     daemon_threads = True
     request_queue_size = 128  # so that a burst is told "busy" rather than cut off
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), ConnectionError):  # a caller hanging up is not our error
+            super().handle_error(request, client_address)
 
     def server_bind(self):
         if DUAL:
