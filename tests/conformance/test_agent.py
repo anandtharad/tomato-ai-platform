@@ -4,6 +4,7 @@ import json
 import os
 import re
 import pathlib
+import time
 import urllib.error
 import urllib.request
 
@@ -33,10 +34,11 @@ def test_runs_through_the_gateway_with_every_call_traced():
     assert [e["type"] for e in ev if e["type"] in ("call", "tool")] == ["call", "tool", "call"]
     assert done["type"] == "done" and done["message"] and not done["problem"] and done["cost_inr"] > 0
     assert all(c["prompt"].startswith("refund_agent@") and c["request_id"] for c in calls)
-    for _ in range(30):
+    for _ in range(50):  # records are stored a moment after the reply
         rows = json.loads(http("GET", "/dashboard/api/traces?conversation=" + done["run"], headers=AUTH)[2])
         if len(rows) == 2:
             break
+        time.sleep(0.2)
     assert {r["request_id"] for r in rows} == {c["request_id"] for c in calls} and rows[0]["team"].startswith("refund-agent")
     one = http("GET", "/dashboard/api/traces/" + calls[1]["request_id"], headers=AUTH)[2]
     assert "9876543210" not in one and "[PHONE_1]" in one  # hidden in the complaint and in the order lookup
