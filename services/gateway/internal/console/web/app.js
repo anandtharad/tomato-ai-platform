@@ -352,7 +352,8 @@ function marked(text) {
   return String(text).split(/(\[[A-Z]+_\d+\])/).map((p, i) => (i % 2 ? el("mark", {}, p) : p));
 }
 function messages(raw) {
-  const line = (who, text) => el("div", { class: who }, el("span", {}, { system: "Instructions", developer: "Instructions", user: "Asked", assistant: "Earlier reply", tool: "Tool result", input: "Input" }[who] || who), el("pre", {}, marked(text)));
+  const shown = (who, text) => (state.raw || !["assistant", "tool"].includes(who) ? el("pre", {}, marked(text)) : replyView(text));
+  const line = (who, text) => el("div", { class: who }, el("span", {}, { system: "Instructions", developer: "Instructions", user: "Asked", assistant: "Earlier reply", tool: "Tool result", input: "Input" }[who] || who), shown(who, text));
   let list;
   try { list = JSON.parse(raw); } catch { return [line("input", raw)]; }
   return list.map((m) => {
@@ -379,7 +380,7 @@ async function detail(id) {
   const run = t.conversation_id ? await get("traces?conversation=" + encodeURIComponent(t.conversation_id)) : [];
   let asked = "";
   try { asked = JSON.parse(t.input).filter((m) => m.role === "user" && typeof m.content === "string").at(-1)?.content || ""; } catch { /* cut short when stored */ }
-  const title = asked.replace(/\s+/g, " ").slice(0, 110) + (asked.length > 110 ? "…" : "");
+  const title = asked.length > 110 ? asked.replace(/\s+/g, " ").slice(0, 110).replace(/\[[A-Z]*_?\d*$/, "") + "…" : asked.replace(/\s+/g, " "); // never half a placeholder
   const old = Date.now() - new Date(t.ts) > 3 * 864e5;
   // replaceChildren would print a null as text, so absent sections are filtered out.
   $("detail").replaceChildren(...[
@@ -388,7 +389,7 @@ async function detail(id) {
     el("section", { class: "card" }, el("h2", {}, t.attempts.length ? "What happened" : t.cache_score || t.cache === "shared" ? "Answered from the cache, so no AI provider was called" : "Stopped before any AI provider was called"), t.attempts.length ? waterfall(t) : null),
     why(t),
     el("div", { class: "split" },
-      el("section", {}, el("h2", {}, "The conversation"), el("p", { class: "sub" }, "As the model saw it, with personal data replaced"), t.input ? el("div", { class: "talk" }, messages(t.input), t.output ? el("div", {}, el("span", {}, "Reply"), el("pre", {}, marked(t.output))) : null, t.settings ? el("details", {}, el("summary", {}, "Tools and settings sent with it"), el("pre", {}, marked(pretty(t.settings)))) : null) : el("p", { class: "none" }, old ? "Prompts and replies are deleted after 3 days." : "The text of this request was not recorded.")),
+      el("section", {}, el("div", { class: "bar-head" }, el("h2", {}, "The conversation"), t.input ? el("button", { type: "button", class: "act", id: "raw", "aria-pressed": String(!!state.raw), onclick: () => { state.raw = !state.raw; refresh(true); } }, state.raw ? "Show formatted" : "Show raw text") : null), el("p", { class: "sub" }, "As the model saw it, with personal data replaced"), t.input ? el("div", { class: "talk" }, messages(t.input), t.output ? el("div", {}, el("span", {}, "Reply"), state.raw ? el("pre", {}, marked(t.output)) : replyView(t.output)) : null, t.settings ? el("details", {}, el("summary", {}, "Tools and settings sent with it"), el("pre", {}, marked(pretty(t.settings)))) : null) : el("p", { class: "none" }, old ? "Prompts and replies are deleted after 3 days." : "The text of this request was not recorded.")),
       el("section", {}, el("h2", {}, "Details"),
         el("dl", { class: "facts" }, fact("Cost", rupees(t.cost) + (t.usage_estimated ? " (estimated)" : "")), t.saved ? fact("Saved", rupees(t.saved)) : null, fact("Total time", ms(t.latency_ms)), t.ttft_ms ? fact("First words", ms(t.ttft_ms)) : null, fact("Added by us", (t.overhead_us / 1000).toFixed(1) + " ms"),
           fact("Tokens", `${count(t.prompt_tokens)} in, ${count(t.completion_tokens)} out`), fact("Asked for", t.requested_model), fact("Routing", t.policy + (t.ranked ? ", from this prompt's test results" : "")), t.schema_repaired ? fact("JSON", "Repaired once") : null,
